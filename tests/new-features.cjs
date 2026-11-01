@@ -21,7 +21,7 @@ vm.runInContext('let playerState={path:"one"}',ctx);ctx.files=[{path:'one',resul
 assert.equal(ctx.nextPlayable().path,'next');
 console.log('New feature behavior checks passed');
 for(let name of ['remainingLabel','nextCardEnabled','hidePostPlay','cancelPostPlay','updatePostPlay','showPostPlay','askHideNextCard','hideNextCardForever','applySubtitleDelay'])vm.runInContext(source(name),ctx);
-vm.runInContext('const NEXT_CARD_SECONDS=90',ctx);
+vm.runInContext('const NEXT_CARD_SECONDS=90',ctx);vm.runInContext(source('nextCardSpan'),ctx);
 const classes=new Set(),bar={style:{}},label={innerHTML:''};
 const card={hidden:true,innerHTML:'',classList:{add:(...n)=>n.forEach(x=>classes.add(x)),remove:(...n)=>n.forEach(x=>classes.delete(x)),toggle:(n,on)=>on?classes.add(n):classes.delete(n),contains:n=>classes.has(n)},querySelector:()=>bar};
 const video={paused:false,ended:false},status={textContent:''};let posted=[];
@@ -33,6 +33,11 @@ let st=fresh(1500);ctx.updatePostPlay(st,1400);assert.equal(card.hidden,true,'no
 ctx.updatePostPlay(st,1420);assert.equal(card.hidden,false);assert(classes.has('is-visible'));assert(label.innerHTML.includes('1:20'),label.innerHTML);assert(card.innerHTML.includes('Show · S01E04 · Four'));
 ctx.updatePostPlay(st,1470);assert(label.innerHTML.includes('30 s'));assert.equal(bar.style.width,'33.33333333333333%');
 ctx.updatePostPlay(st,600);assert.equal(card.hidden,true,'seeking back hides the card without cancelling');assert(!st.nextCancelled);
+// Certain end credits move the card to 10 s before them; doubtful or distant ones change nothing.
+st=fresh(1500);st.credits={start:1380,confidence:1};assert.equal(ctx.nextCardSpan(st),130);ctx.updatePostPlay(st,1360);assert.equal(card.hidden,true,'too early for credits at 1380');ctx.updatePostPlay(st,1372);assert.equal(card.hidden,false);
+st=fresh(1500);st.credits={start:1380,confidence:.6};assert.equal(ctx.nextCardSpan(st),90);
+st=fresh(1500);st.credits={start:1200,confidence:1};assert.equal(ctx.nextCardSpan(st),90,'credits over three minutes before the end are ignored');
+st=fresh(1500);st.credits={start:1495,confidence:1};assert.equal(ctx.nextCardSpan(st),90,'credits starting almost at the end are ignored');
 // Close cancels for this episode only
 ctx.updatePostPlay(st,1450);assert.equal(card.hidden,false);ctx.cancelPostPlay();assert.equal(card.hidden,true);ctx.updatePostPlay(st,1460);assert.equal(card.hidden,true);
 // short video uses 20% of its length

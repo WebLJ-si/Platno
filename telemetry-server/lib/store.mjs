@@ -14,7 +14,7 @@ export class Store {
    const script="redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[2]);redis.call('ZADD',KEYS[2],ARGV[3],ARGV[4]);local old=redis.call('ZRANGE',KEYS[2],0,-1001);for _,id in ipairs(old) do redis.call('DEL','report:'..id);redis.call('ZREM',KEYS[2],id) end;redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',ARGV[5]);redis.call('EXPIRE',KEYS[2],ARGV[2]);return 1";
    await this.command('EVAL',script,2,'report:'+report.id,'reports',JSON.stringify(report),ttl,now,report.id,now-ttl*1000);
   }
-  const summary=JSON.stringify({sessionId:report.sessionId,lastSeen:now,scene:report.scene,uptimeSeconds:report.uptimeSeconds,serverUptimeSeconds:report.serverUptimeSeconds,release:report.release});
+  const summary=JSON.stringify({sessionId:report.sessionId,lastSeen:now,scene:report.scene,uptimeSeconds:report.uptimeSeconds,serverUptimeSeconds:report.serverUptimeSeconds,release:report.release,platform:report.context?.platform,browser:report.context?.browser,access:report.context?.access,runtime:report.context?.runtime});
   await this.command('EVAL',"redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[2]);redis.call('ZADD',KEYS[2],ARGV[3],ARGV[4]);local old=redis.call('ZRANGE',KEYS[2],0,-501);for _,id in ipairs(old) do redis.call('DEL','session:'..id);redis.call('ZREM',KEYS[2],id) end;redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',ARGV[5]);redis.call('EXPIRE',KEYS[2],ARGV[2]);return 1",2,'session:'+report.sessionId,'sessions',summary,ttl,now,report.sessionId,now-ttl*1000);
  }
 

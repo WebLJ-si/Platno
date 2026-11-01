@@ -20,6 +20,22 @@ static SYNC_LIMIT: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
 type ActiveSync = Option<(i64, String, tokio::sync::oneshot::Sender<()>)>;
 static ACTIVE_SYNC: LazyLock<Mutex<ActiveSync>> = LazyLock::new(|| Mutex::new(None));
+static PROGRESS: LazyLock<Mutex<(String, u8, &'static str)>> = LazyLock::new(|| Mutex::new((String::new(), 0, "")));
+fn set_progress(id: &str, percent: u8, stage: &'static str) {
+    if let Ok(mut p) = PROGRESS.lock() {
+        *p = (id.to_string(), percent.min(99), stage);
+    }
+}
+/// Where the running sync of this profile is, for the progress pill in the player.
+pub async fn progress(Extension(actor): Extension<Principal>, axum::extract::Query(input): axum::extract::Query<CancelRequest>) -> Json<Value> {
+    let owned = ACTIVE_SYNC.lock().unwrap().as_ref().is_some_and(|(profile, id, _)| *profile == actor.profile_id && *id == input.request_id);
+    let (id, percent, stage) = PROGRESS.lock().map(|p| p.clone()).unwrap_or_default();
+    if owned && id == input.request_id {
+        Json(json!({"running":true,"percent":percent,"stage":stage}))
+    } else {
+        Json(json!({"running":owned,"percent":0,"stage":""}))
+    }
+}
 struct ActiveSyncGuard;
 impl Drop for ActiveSyncGuard {
     fn drop(&mut self) {
@@ -78,18 +94,26 @@ struct Alignment {
 fn error(status: StatusCode, text: &str) -> Response {
     (status, Json(json!({"error":text}))).into_response()
 }
+// The Docker image carries a second whisper build for CPUs with AVX2 (several times faster than the portable one).
+fn cpu_variant() -> Vec<PathBuf> {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") && is_x86_feature_detected!("bmi2") {
+        return vec![PathBuf::from("/usr/local/lib/platno/whisper-cli-avx2")];
+    }
+    Vec::new()
+}
 fn runtime(app: &App) -> (PathBuf, PathBuf) {
     let executable = std::env::var_os("SMART_MEDIA_WHISPER")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            [
+            cpu_variant()
+            .into_iter()
+            .chain([
                 "/usr/local/lib/platno/whisper-cli", // bundled in the Docker image
                 "/usr/lib/platno/whisper-cli",
                 "/opt/homebrew/bin/whisper-cli",
                 "/usr/local/bin/whisper-cli",
-            ]
-            .iter()
-            .map(PathBuf::from)
+            ].iter().map(PathBuf::from))
             .chain(
                 std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|p| {
                     p.join(if cfg!(windows) {
@@ -416,7 +440,6 @@ pub async fn sync(
 const CLIP_SECONDS: f64 = 10.;
 const CLIPS_WANTED: usize = 5;
 const MAX_ATTEMPTS: usize = 12;
-const MISSES_PER_SLICE: usize = 3;
 // Keep taking clips (up to MAX_ATTEMPTS) until this many phrases have matched.
 const WANTED_ANCHORS: usize = 5;
 fn random_unit() -> f64 {
@@ -480,63 +503,103 @@ fn first_voiced(silences: &[(f64, f64)], from: f64, to: f64) -> f64 {
         .or_else(|| runs.iter().max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0))))
         .map_or(from, |run| run.0)
 }
-async fn recognise_clip(cli: &Path, model: &Path, path: &Path, audio: &str, temp: &Path, index: usize, start: f64) -> Result<Vec<Cue>, String> {
-    let wav = temp.join(format!("sample-{index}.wav"));
-    let out = temp.join(format!("speech-{index}"));
+// All clips of a round are decoded in parallel, joined into one file separated by silence and recognised in a
+// single whisper run, so the model loads once. `starts` are media positions; the combined timeline holds clip
+// k at k * (CLIP_SECONDS + GAP_SECONDS).
+const GAP_SECONDS: f64 = 1.5;
+const PCM_BYTES_PER_SECOND: usize = 32_000;
+fn wav_bytes(pcm: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pcm.len() + 44);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&16_000u32.to_le_bytes());
+    out.extend_from_slice(&(PCM_BYTES_PER_SECOND as u32).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(pcm);
+    out
+}
+// Maps a time on the combined timeline back to (clip index, media time), or None inside a gap.
+fn locate(time: f64, starts: &[f64]) -> Option<(usize, f64)> {
+    let stride = CLIP_SECONDS + GAP_SECONDS;
+    let index = (time / stride).floor();
+    if index < 0. || index as usize >= starts.len() {
+        return None;
+    }
+    let inside = time - index * stride;
+    (inside <= CLIP_SECONDS + 0.4).then(|| (index as usize, starts[index as usize] + inside.min(CLIP_SECONDS)))
+}
+fn worker_threads() -> String {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8).to_string()
+}
+async fn clip_pcm(path: PathBuf, audio: String, start: f64) -> Result<Vec<u8>, String> {
     let mut extract = Command::new(playback::binary("ffmpeg"));
     extract
         .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.3}"), "-i"])
-        .arg(path)
-        .args(["-t", &format!("{CLIP_SECONDS}"), "-map", audio, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-y"])
-        .arg(&wav);
-    let output = crate::processes::output(&mut extract, Duration::from_secs(90), 100_000)
+        .arg(&path)
+        .args(["-t", &format!("{CLIP_SECONDS}"), "-map", &audio, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"]);
+    let output = crate::processes::output(&mut extract, Duration::from_secs(90), 700_000)
         .await
         .map_err(|_| "Audio sample extraction timed out")?;
     if !output.status.success() {
         crate::telemetry::event("server_error", "sync-fail", Some("subtitles"));
         return Err("This audio track cannot be decoded for speech alignment".into());
     }
+    let mut pcm = output.stdout;
+    pcm.resize((CLIP_SECONDS as usize) * PCM_BYTES_PER_SECOND, 0);
+    Ok(pcm)
+}
+/// Recognises speech in every clip with one whisper run. Returns, per clip, the recognised lines with media times.
+async fn transcribe_clips(engine: (&Path, &Path), path: &Path, audio: &str, temp: &Path, round: usize, starts: &[f64], progress: (&str, u8)) -> Result<Vec<Vec<Cue>>, String> {
+    let (cli, model) = engine;
+    let tasks: Vec<_> = starts.iter().map(|&start| tokio::spawn(clip_pcm(path.to_path_buf(), audio.to_string(), start))).collect();
+    let mut pcm = Vec::new();
+    for task in tasks {
+        pcm.extend(task.await.map_err(|_| "Audio sample extraction failed")??);
+        pcm.resize(pcm.len() + (GAP_SECONDS as usize * PCM_BYTES_PER_SECOND) + PCM_BYTES_PER_SECOND / 2, 0);
+    }
+    set_progress(progress.0, progress.1 + 8, "Recognising speech");
+    let wav = temp.join(format!("combined-{round}.wav"));
+    tokio::fs::write(&wav, wav_bytes(&pcm)).await.map_err(|_| "Cannot write the audio samples")?;
     let mut detect = Command::new(playback::binary("ffmpeg"));
-    detect
-        .args(["-v", "info", "-nostdin", "-i"])
-        .arg(&wav)
-        .args(["-af", "silencedetect=noise=-38dB:d=0.35", "-f", "null", "-"]);
-    let silences = match crate::processes::output(&mut detect, Duration::from_secs(30), 100_000).await {
-        Ok(out) if out.status.success() => parse_silences(&String::from_utf8_lossy(&out.stderr), CLIP_SECONDS),
+    detect.args(["-v", "info", "-nostdin", "-i"]).arg(&wav).args(["-af", "silencedetect=noise=-38dB:d=0.35", "-f", "null", "-"]);
+    let total = pcm.len() as f64 / PCM_BYTES_PER_SECOND as f64;
+    let silences = match crate::processes::output(&mut detect, Duration::from_secs(30), 400_000).await {
+        Ok(out) if out.status.success() => parse_silences(&String::from_utf8_lossy(&out.stderr), total),
         _ => Vec::new(),
     };
+    let out = temp.join(format!("speech-{round}"));
     let mut recognize = Command::new(cli);
-    recognize
-        .arg("-m")
-        .arg(model)
-        .arg("-f")
-        .arg(&wav)
-        .args(["-l", "auto", "-oj", "-ml", "64", "-sow", "-t", "4", "-of"])
-        .arg(&out);
-    let output = crate::processes::output(&mut recognize, Duration::from_secs(90), 1_000_000)
+    recognize.arg("-m").arg(model).arg("-f").arg(&wav).args(["-l", "auto", "-oj", "-ml", "64", "-sow", "-t", &worker_threads(), "-of"]).arg(&out);
+    let output = crate::processes::output(&mut recognize, Duration::from_secs(180), 1_000_000)
         .await
         .map_err(|_| "Local speech recognition timed out or could not start")?;
     if !output.status.success() {
         crate::telemetry::event("server_error", "sync-fail", Some("subtitles"));
         return Err("Local speech recognition failed; check the whisper-cli/model installation".into());
     }
-    let data = tokio::fs::read(out.with_extension("json"))
-        .await
-        .map_err(|_| "Speech recognizer did not return timestamps")?;
+    let data = tokio::fs::read(out.with_extension("json")).await.map_err(|_| "Speech recognizer did not return timestamps")?;
     if data.len() > 2_000_000 {
         return Err("Speech output exceeded its limit".into());
     }
     let value: Value = serde_json::from_slice(&data).map_err(|_| "Invalid speech timestamps")?;
     let _ = tokio::fs::remove_file(&wav).await;
-    Ok(value["transcription"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| {
-            let (from, end) = (s["offsets"]["from"].as_f64()? / 1000., s["offsets"]["to"].as_f64()? / 1000.);
-            Some(Cue { start: first_voiced(&silences, from, end) + start, end: end + start, text: s["text"].as_str()?.into() })
-        })
-        .collect())
+    let mut per_clip = vec![Vec::new(); starts.len()];
+    for line in value["transcription"].as_array().into_iter().flatten() {
+        let (Some(from), Some(to), Some(text)) = (line["offsets"]["from"].as_f64(), line["offsets"]["to"].as_f64(), line["text"].as_str()) else { continue };
+        let (from, to) = (from / 1000., to / 1000.);
+        let onset = first_voiced(&silences, from, to);
+        if let Some((clip, media)) = locate(onset, starts) {
+            per_clip[clip].push(Cue { start: media, end: media + (to - onset).max(0.01), text: text.into() });
+        }
+    }
+    Ok(per_clip)
 }
 async fn run(
     app: &App,
@@ -611,28 +674,41 @@ async fn run(
     let dialogue: Vec<f64> = cues.iter().filter(|c| words(&c.text).len() >= 4).map(|c| c.start).collect();
     let mut tried = HashSet::new();
     let mut matches = Vec::new();
-    let (mut slice, mut attempts, mut clips) = (0usize, 0usize, 0usize);
-    let mut misses = 0usize;
+    let (mut attempts, mut clips, mut round) = (0usize, 0usize, 0usize);
+    let mut satisfied = [false; CLIPS_WANTED];
     let mut roll = random_unit;
-    while attempts < MAX_ATTEMPTS && (clips < CLIPS_WANTED || matches.len() < WANTED_ANCHORS) {
-        // After the first round extra clips keep cycling through the slices.
-        let start = pick_clip_start(&dialogue, duration, slice % CLIPS_WANTED, CLIPS_WANTED, &mut tried, &mut roll);
-        let spoken = recognise_clip(&cli, &model, path, &audio, temp.path(), attempts, start).await?;
-        attempts += 1;
-        if spoken.iter().map(|c| words(&c.text).len()).sum::<usize>() >= 4 {
-            clips += 1;
-            matches.extend(anchors(&cues, &spoken));
-            (slice, misses) = (slice + 1, 0);
-        } else {
-            misses += 1;
-            if misses >= MISSES_PER_SLICE {
-                (slice, misses) = (slice + 1, 0);
+    let id = input.request_id.as_str();
+    set_progress(id, 4, "Preparing");
+    while round < 3 && attempts < MAX_ATTEMPTS && (clips < CLIPS_WANTED || matches.len() < WANTED_ANCHORS) {
+        // Slices still without speech come first; once all have it, a few more clips add anchors.
+        let mut wanted: Vec<usize> = (0..CLIPS_WANTED).filter(|i| !satisfied[*i]).collect();
+        if wanted.is_empty() {
+            wanted = (0..CLIPS_WANTED).collect();
+            wanted.rotate_left((round * 2) % CLIPS_WANTED);
+            wanted.truncate(3);
+        }
+        wanted.truncate(MAX_ATTEMPTS - attempts);
+        let starts: Vec<f64> = wanted.iter().map(|slice| pick_clip_start(&dialogue, duration, *slice, CLIPS_WANTED, &mut tried, &mut roll)).collect();
+        let base = 6 + (round * 29) as u8;
+        set_progress(id, base, "Listening to short clips");
+        let results = transcribe_clips((&cli, &model), path, &audio, temp.path(), round, &starts, (id, base)).await?;
+        set_progress(id, base + 24, "Matching with the subtitles");
+        attempts += starts.len();
+        for (slice, spoken) in wanted.iter().zip(results) {
+            if spoken.iter().map(|c| words(&c.text).len()).sum::<usize>() >= 4 {
+                if !satisfied[*slice] {
+                    clips += 1;
+                }
+                satisfied[*slice] = true;
+                matches.extend(anchors(&cues, &spoken));
             }
         }
+        round += 1;
     }
     if clips == 0 {
         return Err("No speech could be recognised in the audio samples. Try a different audio track.".into());
     }
+    set_progress(id, 96, "Checking the result");
     let alignment = fit(&matches, clips)?;
     let value = json!({"alignment":alignment,"cached":false,"local":true,"clips":clips,"attempts":attempts});
     let c = db(app);
@@ -647,6 +723,29 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn combined_timeline_maps_back_to_the_right_clip_and_skips_gaps() {
+        let starts = [100., 900., 2000.];
+        let stride = CLIP_SECONDS + GAP_SECONDS;
+        assert_eq!(locate(0.5, &starts), Some((0, 100.5)));
+        let (clip, media) = locate(stride * 1. + 4., &starts).unwrap();
+        assert_eq!(clip, 1);
+        assert!((media - 904.).abs() < 1e-9);
+        assert_eq!(locate(stride * 2. + 9.9, &starts).map(|x| x.0), Some(2));
+        assert_eq!(locate(CLIP_SECONDS + 1., &starts), None, "a line inside the silent gap is dropped");
+        assert_eq!(locate(stride * 3. + 1., &starts), None, "past the last clip");
+        assert_eq!(locate(-1., &starts), None);
+    }
+    #[test]
+    fn wav_header_describes_16k_mono_pcm() {
+        let wav = wav_bytes(&[0u8; 64_000]);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(&wav[8..16], b"WAVEfmt ");
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
+        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 64_000);
+        assert_eq!(wav.len(), 64_044);
+    }
     #[test]
     fn line_starts_move_past_leading_silence() {
         let log = "[silencedetect @ 0x1] silence_start: 0\n[silencedetect @ 0x1] silence_end: 3.4 | silence_duration: 3.4\n[silencedetect @ 0x1] silence_start: 8.75";

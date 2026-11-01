@@ -140,7 +140,8 @@ test('space and shortcuts work from a focused button, but not while typing',()=>
  h.context.playerKey(key({tagName:'BUTTON',type:'button',isContentEditable:false,closest:()=>null},' '));assert.equal(toggled,1);assert.equal(prevented,1);
  h.context.playerKey(key({tagName:'INPUT',type:'range',isContentEditable:false,closest:()=>null},' '));assert.equal(toggled,2);
  h.context.playerKey(key({tagName:'INPUT',type:'number',isContentEditable:false,closest:()=>null},' '));assert.equal(toggled,2);
- h.context.playerKey(key({tagName:'SELECT',type:'select-one',isContentEditable:false,closest:()=>null},' '));assert.equal(toggled,2);
+ h.context.playerKey(key({tagName:'SELECT',type:'select-one',isContentEditable:false,closest:()=>null},' '));assert.equal(toggled,3,'Space pauses even when a closed select has focus (opened selects keep it)');
+ h.context.playerKey(key({tagName:'SELECT',type:'select-one',isContentEditable:false,matches:()=>true,closest:()=>null},' '));assert.equal(toggled,3);
 });
 test('subtitle appearance applies live to the video and the caption position',()=>{
  const h=setup(['applySubtitleStyle']);const prefs=value=>vm.runInContext('profilePrefs='+JSON.stringify(value),h.context);

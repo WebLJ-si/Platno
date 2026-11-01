@@ -5,6 +5,25 @@ are built from the matching section.
 
 ## [Unreleased]
 
+### Player
+- Settings open as a short list (Playback, Subtitles, Subtitle appearance, Audio, Display) with a page for each, and slide in from the side.
+- Previous and next episode buttons sit beside the play controls (Shift+P and Shift+N).
+- A faint line on the seek bar shows how much is already buffered (about 40 seconds ahead).
+- Space pauses again after opening Settings in fullscreen, and panels close with the controls after 5 seconds.
+- Subtitles no longer get two backgrounds in Safari.
+- Sync subtitles listens to five random 10-second clips on the server, with accurate timestamps, and shows progress in a small floating pill. The Docker image ships an AVX2 build of the speech tool for faster sync.
+- The next-episode card appears 10 seconds before the end credits when they are detected with high confidence (less than 3 minutes before the end); otherwise it keeps its normal timing.
+
+### Library
+- Continue watching plays the episode when you click anywhere on the card, can be cleaned up with an X (restorable in Settings), and registers an episode after only a few seconds.
+- Folder names such as "Season 1 to 26 Mp4" or "S07M01" no longer end up in show titles (South Park, Regular Show).
+- Settings are grouped with a sticky menu and a visible switch for sorting new files into your libraries automatically.
+- Removed the "Your media stays where it is" note from the sidebar.
+
+### Diagnostics
+- Layout reports name the component, the size of the problem in pixels and whether it is permanent or a flicker, and say whether the access was local or remote.
+- The Observatory shows how many sessions a problem affects and whether it only happens on one platform, browser, network type or release.
+
 ### Diagnostics
 - The banner at the top of every page is gone. The server owner is told once after signing in, in a small dialog, and decides for the whole server: keep diagnostics on or turn them off. The answer is remembered, other accounts are never asked, and the controls stay in Settings under Beta diagnostics.
 

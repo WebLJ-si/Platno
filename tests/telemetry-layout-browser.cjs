@@ -96,7 +96,11 @@ const PASSWORD = 'layout password 12345', SECRET_TEXT = 'Private movie title tha
     assert(Number.isInteger(sent.count) && sent.count >= 1);
     const snapshot = sent.replay.filter(s => s.boxes).at(-1);
     assert(snapshot && snapshot.boxes.some(b => b.flag === true), 'the snapshot has flagged boxes');
-    assert(snapshot.boxes.every(b => Object.keys(b).every(k => ['x', 'y', 'w', 'h', 'kind', 'flag'].includes(k))), 'boxes hold geometry only');
+    assert(snapshot.boxes.every(b => Object.keys(b).every(k => ['x', 'y', 'w', 'h', 'kind', 'flag', 'name'].includes(k))), 'boxes hold geometry and a component name only');
+    assert(snapshot.boxes.filter(b => b.flag).every(b => /^[a-z0-9_#.>-]{1,96}$/.test(b.name || '')), 'flagged boxes name the component with tags, ids and classes only');
+    assert(Number.isInteger(sent.pixels) && sent.pixels > 0, 'the size of the problem is reported');
+    assert(['persistent', 'flicker', 'intermittent'].includes(sent.persistence), 'the report says whether it is permanent or a flicker');
+    assert(['local', 'remote'].includes(sent.context.access), 'the report says whether the access was local or remote');
     const duplicate = issues.filter(r => r.code === sent.code && r.scene === sent.scene).length;
     assert.equal(duplicate, 1, 'the same problem is reported once per session');
     const body = JSON.stringify(reports);

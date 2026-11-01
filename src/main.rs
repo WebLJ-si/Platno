@@ -1,4 +1,5 @@
 mod auth;
+mod credits;
 mod diagnostics;
 mod free_metadata;
 mod hls;
@@ -487,7 +488,7 @@ async fn identify(app: &App, p: &Parsed, subs: Vec<String>) -> Value {
     result
 }
 async fn identify_online(app: &App, p: &Parsed, subs: Vec<String>) -> Value {
-    let mut result = json!({"kind":p.kind,"title":p.title,"season":p.season,"episodes":p.episodes,"episode_title":p.episode_title,"year":p.year.map(|y|y.to_string()),"confidence":0,"explanation":p.explanation,"subtitles":subs,"candidates":[],"provider":"","order":"aired","requires_review":false,"matcher_version":8});
+    let mut result = json!({"kind":p.kind,"title":p.title,"season":p.season,"episodes":p.episodes,"episode_title":p.episode_title,"year":p.year.map(|y|y.to_string()),"confidence":0,"explanation":p.explanation,"subtitles":subs,"candidates":[],"provider":"","order":"aired","requires_review":false,"matcher_version":9});
     if matches!(p.kind.as_str(), "extra"|"video") {
         return result;
     }
@@ -923,7 +924,9 @@ async fn scan(app: App, roots: Vec<String>, library_id:Option<i64>, auto_sort:bo
                     && previous_result["provider_id"].is_null()
                     && version < 4)
                 // Version 8 stores the catalogue's episode name; re-read TVmaze matches once.
-                || (previous_result["kind"] == "tv" && previous_result["provider"] == "tvmaze" && version < 8);
+                || (previous_result["kind"] == "tv" && previous_result["provider"] == "tvmaze" && version < 8)
+                // Version 9 cleans season ranges and format tags out of folder-derived titles; redo locally named files once.
+                || (previous_result["provider"] == "local" && version < 9);
             let stale_bonus = path.ancestors().any(|p| {
                 p.file_name()
                     .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("Featurettes"))
@@ -2092,6 +2095,7 @@ async fn main() {
             "/api/playback/progress",
             get(auth::progress_get).post(auth::progress_post),
         )
+        .route("/api/playback/progress/hide", post(auth::progress_hide))
         .route("/api/scan", post(start))
         .route("/api/cancel", post(cancel))
         .route("/api/status", get(status))
@@ -2112,6 +2116,8 @@ async fn main() {
         .route("/api/playback/subtitle", get(playback::subtitle))
         .route("/api/playback/subtitle-sync", post(subtitle_sync::sync))
         .route("/api/playback/subtitle-sync/cancel", post(subtitle_sync::cancel))
+        .route("/api/playback/subtitle-sync/progress", get(subtitle_sync::progress))
+        .route("/api/playback/credits", get(credits::credits))
         .route("/api/playback/transcode", get(playback::transcode))
         .route_layer(middleware::from_fn_with_state(auth_db, auth::guard))
         .with_state(app.clone())

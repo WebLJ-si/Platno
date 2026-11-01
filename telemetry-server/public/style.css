@@ -3,3 +3,4 @@
 .status-fixed{border-color:#4a9b6a;color:#8fe0b0}.status-seen{border-color:#8a7a3a;color:#e6d27a}
 .marks{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}.marks .mark{padding:6px 14px}.marks .mark.active{background:#c6ff00;color:#09090b;border-color:#c6ff00}
 #code-form{display:grid;gap:10px;max-width:320px}#code-form input{padding:12px;font-size:20px;letter-spacing:.3em}
+.patterns{margin:18px 0}.pattern-list{margin:8px 0;padding-left:18px;display:grid;gap:6px}.pattern-list .only{color:#ffb86b}

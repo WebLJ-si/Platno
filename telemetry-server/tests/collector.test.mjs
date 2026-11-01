@@ -54,3 +54,10 @@ test('code sign-in is off without a configured hash, and changing the code ends 
  assert(!await viewerSession({headers:{cookie}},settings(env)),'no hash configured, no session');
  await assert.rejects(()=>codeLogin('2828',settings(env)));
 });
+
+test('layout reports carry component names, pixels, persistence and access, and still no text',()=>{
+ const issue={...base,kind:'ui_issue',code:'layout-overlap',count:2,pixels:1444,persistence:'persistent',observedMs:5000,frames:[],context:{...base.context,access:'local'},replay:[{kind:'snapshot',offsetMs:5,scene:'library',width:390,height:844,boxes:[{x:1,y:2,w:38,h:38,kind:'button',flag:true,name:'article.resume-card>div.resume-art>span.resume-play'},{x:3,y:4,w:99,h:30,kind:'text',flag:true,name:'strong'}]}]};
+ const parsed=parseReport(issue);assert.equal(parsed.pixels,1444);assert.equal(parsed.persistence,'persistent');assert.equal(parsed.context.access,'local');
+ for(const bad of ['Private movie title','a b','<script>','x'.repeat(97)])assert.throws(()=>parseReport({...issue,replay:[{...issue.replay[0],boxes:[{...issue.replay[0].boxes[0],name:bad}]}]}),'component names are tokens only: '+bad);
+ assert.throws(()=>parseReport({...issue,persistence:'forever'}));assert.throws(()=>parseReport({...issue,context:{...issue.context,access:'192.168.0.5'}}));
+});

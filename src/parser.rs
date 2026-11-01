@@ -210,14 +210,15 @@ pub fn parse(path: &Path) -> Parsed {
             !owner.is_empty() && !generic_container(&owner)
         });
     let extra = special || bonus_folder || (episodes.is_empty() && bonus_name.is_match(&stem));
+    // "Show Season 1 to 26 Mp4", "Show Seasons 1-5 1080p", "Show Complete Collection": the title is what precedes it.
     let collection = re(
-        r"(?i)[ ._-]+(?:complete(?:[ ._-]+classic)?[ ._-]+collection|season[ ._-]+[0-9]+[ ._-]+to[ ._-]+[0-9]+).*$",
+        r"(?i)[ ._-]+(?:complete(?:[ ._-]+classic)?[ ._-]+collection|seasons?[ ._-]+[0-9]+[ ._-]*(?:to|through|thru|-)[ ._-]*[0-9]+|(?:mp4|mkv|avi|m4v|x26[45]|h26[45]|hevc|[0-9]{3,4}p|web-?dl|web-?rip|blu-?ray|brrip|hdtv|dvdrip|complete)\b).*$",
     );
     let region = re(r"(?i)\s*\((?:us|uk)\)");
-    let folder_title =
-        clean(&region.replace(&collection.replace(&season_re.replace(&parent, ""), ""), ""));
+    let strip_dir = |name: &str| clean(&region.replace(&season_re.replace(&collection.replace(name, ""), ""), ""));
+    let folder_title = strip_dir(&parent);
     let folder_title = if folder_title.is_empty() {
-        clean(&grand)
+        strip_dir(&grand)
     } else {
         folder_title
     };
@@ -243,6 +244,8 @@ pub fn parse(path: &Path) -> Parsed {
     } else {
         raw_title
     };
+    // Specials numbered like "S07M01" (season 7, movie 1) are part of the filename, not of the title.
+    let title = clean(&re(r"(?i)\bs[0-9]{1,2}m[0-9]{1,2}\b").replace_all(&title, " "));
     let episode_title = if !episodes.is_empty() {
         let value = clean(suffix);
         if re(r"(?i)^episode[ ._-]*0*[0-9]+$").is_match(&value) {
@@ -322,6 +325,21 @@ pub fn parse(path: &Path) -> Parsed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collection_and_movie_codes_do_not_stay_in_titles() {
+        for (path, title) in [
+            ("/Media/South Park Season 1 to 26 Mp4/S01E01.mp4", "South Park"),
+            ("/Media/South Park Season 1 to 26 Mp4/01 - Cartman Gets an Anal Probe.mp4", "South Park"),
+            ("/Media/South Park Season 1 to 26 Mp4/Season 1/01.mp4", "South Park"),
+            ("/Media/Show Seasons 1-5 1080p/Season 2/S02E01.mkv", "Show"),
+            ("/Media/Regular Show/Regular Show S07M01 The Movie (2015).mkv", "Regular Show The Movie"),
+            ("/Media/Regular Show S07M01 The Movie/Regular Show S07M01 The Movie.mp4", "Regular Show The Movie"),
+            ("/Media/South Park/Season 03/South Park S03E01 Spookyfish.mp4", "South Park"),
+        ] {
+            assert_eq!(parse(Path::new(path)).title, title, "{path}");
+        }
+        assert_eq!(parse(Path::new("/Media/Regular Show/Regular Show S07M01 The Movie (2015).mkv")).kind, "movie");
+    }
     #[test]
     fn camera_clips_are_videos_but_episode_evidence_stays_a_series() {
         for path in ["/Media/IMG_20201010.mp4","/Media/VID_001.mp4","/Media/Clips/Holiday.2020.mp4","/Media/Recordings/Meeting.mkv"] {

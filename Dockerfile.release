@@ -21,6 +21,15 @@ RUN case "$TARGETARCH" in \
       -DCMAKE_C_COMPILER=$T-gcc -DCMAKE_CXX_COMPILER=$T-g++ -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
       -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" $X \
     && cmake --build build -j"$(nproc)" --target whisper-cli
+# A second build for CPUs with AVX2/FMA (about every x86 chip since 2013): several times faster. The server picks it
+# at run time; on arm64 it is just a copy of the portable build.
+RUN if [ "$TARGETARCH" = amd64 ]; then \
+      cmake -S . -B build-avx2 -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+        -DCMAKE_C_COMPILER=x86_64-linux-gnu-gcc -DCMAKE_CXX_COMPILER=x86_64-linux-gnu-g++ -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF \
+        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
+        -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX512=OFF \
+      && cmake --build build-avx2 -j"$(nproc)" --target whisper-cli && cp build-avx2/bin/whisper-cli /whisper/whisper-cli-avx2; \
+    else cp build/bin/whisper-cli /whisper/whisper-cli-avx2; fi
 RUN curl -fsSL -o /ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin && echo "$MODEL_SHA256  /ggml-base.bin" | sha256sum -c -
 
 FROM debian:bookworm-slim
@@ -31,6 +40,7 @@ LABEL org.opencontainers.image.title="Platno" \
       org.opencontainers.image.source="https://github.com/WebLJ-si/Platno"
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl && rm -rf /var/lib/apt/lists/* && useradd --uid 10001 --create-home media && mkdir /data && chown media:media /data
 COPY --from=speech /whisper/build/bin/whisper-cli /usr/local/lib/platno/whisper-cli
+COPY --from=speech /whisper/whisper-cli-avx2 /usr/local/lib/platno/whisper-cli-avx2
 COPY --from=speech /ggml-base.bin /usr/local/share/platno/ggml-base.bin
 COPY docker-bin/platno-linux-${TARGETARCH} /usr/local/bin/platno
 RUN chmod 755 /usr/local/bin/platno && ln -s platno /usr/local/bin/smart-media-scanner

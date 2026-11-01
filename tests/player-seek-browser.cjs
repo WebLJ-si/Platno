@@ -44,7 +44,9 @@ const PASSWORD = 'seek password 12345';
       // Secondary controls stay in a single, keyboard-dismissable settings panel.
       await page.locator('#player-settings-toggle').click();
       assert(await page.locator('#player-settings').isVisible());
-      assert.equal(await page.locator('.player-action-row button').count(), 3);
+      assert.equal(await page.locator('.player-action-row button:visible').count(), 3, 'previous/next only show for episodes');
+      assert(await page.locator('#player-quality').isHidden(), 'the quality picker sits on its own page');
+      await page.locator('.player-menu-item[data-menu=playback]').click();
       assert(await page.locator('#player-settings #player-quality').isVisible());
       await page.locator('#player-quality').click();await page.keyboard.press('Escape');
       assert(await page.locator('#player-settings').isVisible(),'Escape closes the picker before settings');

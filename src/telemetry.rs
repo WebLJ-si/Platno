@@ -188,6 +188,9 @@ pub async fn owner_setting(State(app): State<App>, Json(value): Json<Value>) -> 
     }
     config().await.into_response()
 }
+fn valid_component_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 96 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'#' | b'.' | b'>' | b'-'))
+}
 // Fail closed on strings or property names that could contain identifying content.
 fn safe_report(v: &Value, depth: usize) -> bool {
     if depth > 8 {
@@ -285,6 +288,11 @@ fn safe_report(v: &Value, depth: usize) -> bool {
                     "media",
                     "link",
                     "text",
+                    "persistent",
+                    "flicker",
+                    "intermittent",
+                    "local",
+                    "remote",
                 ]
                 .contains(&s.as_str())
         }
@@ -299,6 +307,10 @@ fn safe_report(v: &Value, depth: usize) -> bool {
                     }
                     if k == "release" {
                         return v.as_str() == Some(env!("CARGO_PKG_VERSION"));
+                    }
+                    // A component name is tag, id and class tokens only, never text.
+                    if k == "name" {
+                        return v.as_str().is_some_and(valid_component_name);
                     }
                     [
                         "schema",
@@ -349,6 +361,11 @@ fn safe_report(v: &Value, depth: usize) -> bool {
                         "boxes",
                         "flag",
                         "count",
+                        "pixels",
+                        "persistence",
+                        "observedMs",
+                        "access",
+                        "name",
                     ]
                     .contains(&k.as_str())
                         && safe_report(v, depth + 1)

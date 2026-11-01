@@ -73,6 +73,9 @@ pub fn init(path: &PathBuf) {
     if !has_email { let _=c.execute_batch("ALTER TABLE accounts ADD COLUMN email TEXT COLLATE NOCASE;"); }
     let has_pin: bool = c.prepare("PRAGMA table_info(profiles)").and_then(|mut s|s.query_map([],|r|r.get::<_,String>(1))?.collect::<Result<Vec<_>,_>>()).map(|v|v.iter().any(|x|x=="pin_hash")).unwrap_or(false);
     if !has_pin { let _=c.execute_batch("ALTER TABLE profiles ADD COLUMN pin_hash TEXT;"); }
+    let has_hidden: bool = c.prepare("PRAGMA table_info(profile_watch_progress)").and_then(|mut s|s.query_map([],|r|r.get::<_,String>(1))?.collect::<Result<Vec<_>,_>>()).map(|v|v.iter().any(|x|x=="hidden")).unwrap_or(false);
+    // A profile can hide an entry from Continue watching without losing its progress; resuming it shows it again.
+    if !has_hidden { let _=c.execute_batch("ALTER TABLE profile_watch_progress ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;"); }
     let _=c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS accounts_email_unique ON accounts(email) WHERE email IS NOT NULL;");
     let _=c.execute("UPDATE accounts SET email=lower(username) WHERE email IS NULL AND instr(username,'@')>1",[]);
 }
@@ -420,10 +423,17 @@ pub async fn progress_get(State(app): State<App>, headers: HeaderMap, axum::extr
         let completed=c.query_row("SELECT EXISTS(SELECT 1 FROM profile_watch_progress WHERE profile_id=?1 AND path=?2 AND completed=1)",params![p.profile_id,path],|r|r.get::<_,bool>(0)).unwrap_or(false);
         return Json(json!({"progress":progress,"completed":completed})).into_response()
     }
-    let items:Vec<Value>=c.prepare("SELECT w.path,w.position,w.duration,w.updated_at,f.result FROM profile_watch_progress w JOIN files f ON f.path=w.path WHERE w.profile_id=?1 AND w.completed=0 AND w.position>10 AND w.duration>w.position+10 ORDER BY w.updated_at DESC").and_then(|mut s|s.query_map([p.profile_id],|r|{let raw:String=r.get(4)?;Ok(json!({"path":r.get::<_,String>(0)?,"position":r.get::<_,f64>(1)?,"duration":r.get::<_,f64>(2)?,"updated_at":r.get::<_,i64>(3)?,"result":serde_json::from_str::<Value>(&raw).unwrap_or_default()}))})?.collect()).unwrap_or_default();
+    let items:Vec<Value>=c.prepare("SELECT w.path,w.position,w.duration,w.updated_at,f.result FROM profile_watch_progress w JOIN files f ON f.path=w.path WHERE w.profile_id=?1 AND w.completed=0 AND w.hidden=0 AND w.position>3 AND w.duration>w.position+10 ORDER BY w.updated_at DESC").and_then(|mut s|s.query_map([p.profile_id],|r|{let raw:String=r.get(4)?;Ok(json!({"path":r.get::<_,String>(0)?,"position":r.get::<_,f64>(1)?,"duration":r.get::<_,f64>(2)?,"updated_at":r.get::<_,i64>(3)?,"result":serde_json::from_str::<Value>(&raw).unwrap_or_default()}))})?.collect()).unwrap_or_default();
     let history:Vec<Value>=c.prepare("SELECT w.path,w.position,w.duration,w.updated_at,w.completed,f.result FROM profile_watch_progress w JOIN files f ON f.path=w.path WHERE w.profile_id=?1 ORDER BY w.updated_at DESC LIMIT 200").and_then(|mut s|s.query_map([p.profile_id],|r|{let raw:String=r.get(5)?;Ok(json!({"path":r.get::<_,String>(0)?,"position":r.get::<_,f64>(1)?,"duration":r.get::<_,f64>(2)?,"updated_at":r.get::<_,i64>(3)?,"completed":r.get::<_,bool>(4)?,"result":serde_json::from_str::<Value>(&raw).unwrap_or_default()}))})?.collect()).unwrap_or_default();
     let watched:i64=c.query_row("SELECT COUNT(*) FROM profile_watch_progress WHERE profile_id=?1 AND completed=1",[p.profile_id],|r|r.get(0)).unwrap_or(0);
-    Json(json!({"items":items,"history":history,"watched_count":watched})).into_response()
+    let hidden:Vec<Value>=c.prepare("SELECT w.path,w.position,w.duration,w.updated_at,f.result FROM profile_watch_progress w JOIN files f ON f.path=w.path WHERE w.profile_id=?1 AND w.hidden=1 ORDER BY w.updated_at DESC LIMIT 200").and_then(|mut s|s.query_map([p.profile_id],|r|{let raw:String=r.get(4)?;Ok(json!({"path":r.get::<_,String>(0)?,"position":r.get::<_,f64>(1)?,"duration":r.get::<_,f64>(2)?,"updated_at":r.get::<_,i64>(3)?,"result":serde_json::from_str::<Value>(&raw).unwrap_or_default()}))})?.collect()).unwrap_or_default();
+    Json(json!({"items":items,"history":history,"hidden":hidden,"watched_count":watched})).into_response()
+}
+pub async fn progress_hide(State(app): State<App>, headers: HeaderMap, Json(input): Json<Value>) -> Response {
+    let Some(p)=principal(&app.db,&headers) else{return StatusCode::UNAUTHORIZED.into_response()};
+    let path=input["path"].as_str().unwrap_or("");let hidden=input["hidden"].as_bool();
+    if hidden.is_none()||!crate::is_library_path(&app,path){return (StatusCode::BAD_REQUEST,Json(json!({"error":"Choose a library file and whether to hide it"}))).into_response()}
+    match conn(&app.db).execute("UPDATE profile_watch_progress SET hidden=?3 WHERE profile_id=?1 AND path=?2",params![p.profile_id,path,hidden.unwrap()]) {Ok(n)=>Json(json!({"ok":true,"changed":n})).into_response(),Err(_)=>StatusCode::INTERNAL_SERVER_ERROR.into_response()}
 }
 pub async fn progress_post(State(app): State<App>, headers: HeaderMap, Json(input): Json<Value>) -> Response {
     let Some(p)=principal(&app.db,&headers) else{return StatusCode::UNAUTHORIZED.into_response()};
@@ -431,6 +441,7 @@ pub async fn progress_post(State(app): State<App>, headers: HeaderMap, Json(inpu
     if !crate::is_library_path(&app,path)||!pos.is_finite()||!(0.0..=86400.0).contains(&pos)||!dur.is_finite()||!(0.0..=86400.0).contains(&dur){return (StatusCode::BAD_REQUEST,Json(json!({"error":"Invalid playback progress"}))).into_response()}
     let completed=completed||(dur>0.0&&pos>=(dur-8.0).max(dur*0.9));let now=chrono::Utc::now().timestamp();
     let result=if completed{conn(&app.db).execute("INSERT INTO profile_watch_progress(profile_id,path,position,duration,updated_at,completed) VALUES(?1,?2,?3,?4,?5,1) ON CONFLICT(profile_id,path) DO UPDATE SET position=excluded.position,duration=excluded.duration,updated_at=excluded.updated_at,completed=1",params![p.profile_id,path,dur,dur,now])}else{conn(&app.db).execute("INSERT INTO profile_watch_progress(profile_id,path,position,duration,updated_at,completed) VALUES(?1,?2,?3,?4,?5,0) ON CONFLICT(profile_id,path) DO UPDATE SET position=excluded.position,duration=excluded.duration,updated_at=excluded.updated_at,completed=0",params![p.profile_id,path,pos,dur,now])};
+    if result.is_ok()&&!completed{let _=conn(&app.db).execute("UPDATE profile_watch_progress SET hidden=0 WHERE profile_id=?1 AND path=?2 AND hidden=1 AND position>=?3",params![p.profile_id,path,pos]);}
     match result{Ok(_)=>(StatusCode::OK,Json(json!({"ok":true,"completed":completed}))).into_response(),Err(_)=>StatusCode::INTERNAL_SERVER_ERROR.into_response()}
 }
 
