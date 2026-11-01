@@ -3,7 +3,7 @@
 All notable changes to Platno are listed here. The newest release is first. Release notes on GitHub
 are built from the matching section.
 
-## [Unreleased]
+## [0.2.5]
 
 ### Player
 - Settings open as a short list (Playback, Subtitles, Subtitle appearance, Audio, Display) with a page for each, and slide in from the side.
