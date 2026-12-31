@@ -15,6 +15,7 @@ assert.equal(choose(false, true, false, false), 'native-hls', 'native-only brows
 assert.equal(choose(false, false, true, false), 'mse-hls', 'MSE browsers should use HLS.js');
 assert.equal(choose(false, false, false, false), 'progressive', 'legacy browsers retain a fallback');
 assert.equal(choose(false, false, true, true), 'progressive', 'failed HLS can fall back');
+assert.equal(choose(false, true, true, true), 'native-hls', 'Safari cannot play the progressive stream, so fall back to native HLS');
 const recommendationStart = html.indexOf('function recommendationTerms(');
 const recommendationEnd = html.indexOf('function loadContinueWatching(', recommendationStart);
 assert(recommendationStart >= 0 && recommendationEnd > recommendationStart, 'recommendation algorithm must exist');
