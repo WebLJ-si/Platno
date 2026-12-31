@@ -29,3 +29,9 @@ const recommendations = context.localRecommendations(history, movies, []);
 assert.equal(recommendations[0]?.item.title, 'Alien Planet', 'recommendations should use shared story details');
 assert(!recommendations.some(item => item.item.provider_id === 7), 'watched items should not be recommended again');
 console.log('Playback strategy and recommendation checks passed');
+
+const early = html.match(/function endedEarly\([^\n]*\}/)[0];
+vm.runInContext(early, context);
+assert.equal(context.endedEarly(600, 2600), true, 'a truncated stream must not count as finished');
+assert.equal(context.endedEarly(2590, 2600), false, 'a real ending still advances');
+assert.equal(context.endedEarly(5, 0), false, 'unknown duration keeps the old behaviour');
