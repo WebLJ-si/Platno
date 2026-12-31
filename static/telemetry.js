@@ -33,7 +33,7 @@
  // Playback that stays stuck, policy violations.
  let stallTimer=0;
  document.addEventListener('waiting',event=>{if(!(event.target instanceof HTMLVideoElement))return;clearTimeout(stallTimer);stallTimer=setTimeout(()=>send('playback_error','stall'),10000)},true);
- for(const name of ['playing','canplay','seeked','pause','emptied'])document.addEventListener(name,event=>{if(event.target instanceof HTMLVideoElement)clearTimeout(stallTimer)},true);
+ for(const name of ['playing','canplay','seeked','pause','emptied','error'])document.addEventListener(name,event=>{if(event.target instanceof HTMLVideoElement)clearTimeout(stallTimer)},true);
  document.addEventListener('securitypolicyviolation',()=>send('browser_error','csp'));
  // Layout problems. Only geometry is collected: boxes of the elements involved, flagged, never their text.
  const interactive='button,a[href],input:not([type=hidden]),select,textarea,[role=button],summary',seenIssues=new Set();let layoutTimer=0,layoutBusy=false;
