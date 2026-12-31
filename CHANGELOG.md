@@ -3,6 +3,16 @@
 All notable changes to Platno are listed here. The newest release is first. Release notes on GitHub
 are built from the matching section.
 
+## [0.2.6]
+
+### Player
+- A video whose stream stops early is no longer marked as watched and no longer jumps to the next episode. It tries to resume once, then shows an error with Retry.
+- After the device sleeps or the player sits idle, the stream reopens in the same mode instead of switching to a slower one, and stays paused if it was paused.
+- When the usual stream fails in Safari and other browsers with built-in HLS, the player falls back to that instead of a progressive file they may not be able to play.
+
+### Diagnostics
+- A video that already failed with an error is no longer reported a second time as a stall.
+
 ## [0.2.5]
 
 ### Player
