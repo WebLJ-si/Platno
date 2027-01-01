@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod supervisor;
+#[cfg(feature = "self-test")]
+mod self_test;
 
 use std::{
     fs,
@@ -170,6 +172,9 @@ fn main() {
     }
     let session = Arc::new(Session::default());
     let shutdown = session.clone();
+    let context = tauri::generate_context!();
+    #[cfg(feature = "self-test")]
+    let (context, test) = self_test::configure(context).expect("isolated self-test setup");
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") { let _ = window.unminimize(); let _ = window.show(); let _ = window.set_focus(); }
@@ -179,7 +184,12 @@ fn main() {
             let nav = session.clone(); let downloads = session.clone(); let popups = session.clone();
             let handle = app.handle().clone();
             let data = app.path().app_local_data_dir()?.join("server");
-            WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
+            let builder = WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()));
+            #[cfg(feature = "self-test")]
+            let (builder, data) = if let Some(test) = &test {
+                (test.window(builder), test.path().join("server"))
+            } else { (builder, data) };
+            builder
                 .title("Platno").inner_size(1150.,780.).min_inner_size(560.,400.).disable_drag_drop_handler()
                 .initialization_script("document.addEventListener('click',event=>{const a=event.target.closest?.('a[href]');if(event.isTrusted&&a&&/^https?:$/.test(a.protocol)&&a.origin!==location.origin)a.target='_blank'},true)")
                 .initialization_script(if cfg!(target_os="macos") {ALERT} else {""})
@@ -191,6 +201,12 @@ fn main() {
                 })
                 .on_download(move |_,event| match event { DownloadEvent::Requested{url,destination} => {*destination=free_path(destination); local_url(&url,downloads.port.load(SeqCst))}, _=>true })
                 .on_page_load(move |window,load| {
+                    #[cfg(feature = "self-test")]
+                    if let Some(test) = &test {
+                        if load.event() == PageLoadEvent::Finished && server_url(load.url(),session.port.load(SeqCst)) && load.url().path() == "/" {
+                            test.drive(&window);
+                        }
+                    }
                     if load.event()!=PageLoadEvent::Finished || !splash_url(load.url()) {return;}
                     if let Some(error)=session.error.lock().unwrap().as_deref() {message(&window,error,None);return;}
                     if session.started.swap(true,SeqCst) {return;}
@@ -207,7 +223,7 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window,event| { if matches!(event,tauri::WindowEvent::Destroyed) {window.app_handle().exit(0);} })
-        .build(tauri::generate_context!()).expect("initialize Platno desktop")
+        .build(context).expect("initialize Platno desktop")
         .run(move |_,event| {if matches!(event,RunEvent::Exit) {shutdown.stop();}});
 }
 

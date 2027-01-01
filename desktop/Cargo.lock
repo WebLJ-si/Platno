@@ -2288,6 +2288,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 

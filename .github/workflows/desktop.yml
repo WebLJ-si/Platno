@@ -33,7 +33,11 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libfuse2 libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav ffmpeg
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libfuse2 libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav ffmpeg xvfb xauth dbus-daemon
+      - if: runner.os == 'macOS'
+        run: command -v ffmpeg >/dev/null || brew install ffmpeg
+      - if: runner.os == 'Windows'
+        run: command -v ffmpeg >/dev/null || choco install ffmpeg -y --no-progress
       - if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
@@ -47,6 +51,17 @@ jobs:
           cargo test --release --locked
           cargo build --release --locked --features custom-protocol
           python tests/lifecycle.py "target/release/platno-desktop$([[ "$RUNNER_OS" == Windows ]] && echo .exe || true)"
+      - name: Play direct and converted fixtures in the native window
+        timeout-minutes: 15
+        run: |
+          cargo build --release --locked --features custom-protocol,self-test
+          binary=target/release/platno-desktop
+          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- xvfb-run -a python tests/webview.py "$binary"
+          else
+            python tests/webview.py "$binary"
+          fi
       - name: Build installers
         env:
           RELEASE_LABEL: ${{ inputs.version }}
