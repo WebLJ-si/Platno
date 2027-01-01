@@ -12,7 +12,7 @@ import time
 def run(binary):
     if b'PLATNO_DESKTOP_SELF_TEST' not in binary.read_bytes():
         raise ValueError('Build with --features custom-protocol,self-test first')
-    with tempfile.TemporaryDirectory(prefix='platno-window-') as name:
+    with tempfile.TemporaryDirectory(prefix='platno-window-', ignore_cleanup_errors=True) as name:  # WebView2 releases its files late
         root = Path(name).resolve()
         for file, audio in [('Direct.Fixture.2019.mp4', 'aac'), ('Converted.Fixture.2020.mkv', 'ac3')]:
             subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',

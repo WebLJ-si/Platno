@@ -58,9 +58,9 @@ jobs:
           binary=target/release/platno-desktop
           if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
           if [[ "$RUNNER_OS" == Linux ]]; then
-            GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- xvfb-run -a python tests/webview.py "$binary"
+            GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- xvfb-run -a python tests/webview.py "$binary" --runs 3
           else
-            python tests/webview.py "$binary"
+            python tests/webview.py "$binary" --runs 3
           fi
       - name: Build installers
         env:
