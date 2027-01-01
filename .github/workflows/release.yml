@@ -42,8 +42,16 @@ jobs:
     with:
       tags: ${{ needs.check.outputs.stable == 'true' && format('{0} latest beta', needs.check.outputs.version) || needs.check.outputs.version }}
 
+  desktop:
+    needs: check
+    uses: ./.github/workflows/desktop.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+
   publish:
-    needs: [check, build, image]
+    needs: [check, build, image, desktop]
+    # A failed desktop installer must not hold back the server release.
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.build.result == 'success' && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

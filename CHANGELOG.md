@@ -3,6 +3,13 @@
 All notable changes to Platno are listed here. The newest release is first. Release notes on GitHub
 are built from the matching section.
 
+## [Unreleased]
+
+### Desktop
+- Added a Rust desktop app for macOS, Windows and Linux that opens the bundled media server in a native webview. Closing the app stops its server and conversion jobs.
+- Added desktop installers to the tag release build. Server downloads and their update path are unchanged.
+- Servers now lock their data directory before opening the library to prevent concurrent server writers.
+
 ## [0.2.6]
 
 ### Player

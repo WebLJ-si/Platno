@@ -81,6 +81,16 @@ The image is on [Docker Hub](https://hub.docker.com/r/weblj/platno) (`weblj/plat
 
 ---
 
+## Desktop app
+
+Choose a `platno-desktop-` installer from a release that includes desktop builds: `.dmg` for macOS 12.3+, NSIS `.exe` for Windows x64, or `.deb` / `.AppImage` for Linux x64. On macOS, drag Platno into Applications. Windows needs the Microsoft Edge WebView2 Runtime. On Linux, mark the AppImage executable before opening it. The macOS build is ad-hoc signed, not notarized; the Windows installer is unsigned.
+
+Open Platno to create your owner account and select your media folders. The app starts its own loopback server and uses the existing player, settings and library UI. It keeps its database and startup log in `si.weblj.platno.desktop/server` under your OS’s local application-data directory, separate from a standalone install: older servers cannot honor the new data lock. Quit the app to stop its server. Update by installing a newer desktop build, not from the server’s update button.
+
+Install **both `ffmpeg` and `ffprobe`** for media probing and conversion (`brew install ffmpeg`, `winget install Gyan.FFmpeg`, or `sudo apt install ffmpeg`). Restart Platno afterward. It checks GUI install locations as well as `PATH`; for custom installations set `SMART_MEDIA_FFMPEG` and `SMART_MEDIA_FFPROBE` to absolute executable paths in the app’s environment. Platno does not download them.
+
+**Build from source:** install Rust, Python 3, Tauri v2's OS build prerequisites and `cargo install tauri-cli --version 2.13.1 --locked`. From `desktop/`, run `cargo tauri build --bundles dmg -- --locked` (macOS), `cargo tauri build --bundles nsis -- --locked` (Windows), or `cargo tauri build --bundles deb,appimage -- --locked` (Linux). The hook builds the server from the root lockfile; installers land in `desktop/target/release/bundle/`. To test without packaging, run `python3 prepare.py`, `cargo test --release --locked`, then `cargo run --release --locked --features custom-protocol` (use `python` on Windows).
+
 ## More info
 
 <p align="center"><sub><b>NAVIGATION</b></sub><br><a href="#why-platno">Why Platno</a> &nbsp;·&nbsp; <a href="#install">Install</a> &nbsp;·&nbsp; <a href="#more-info">More info</a> &nbsp;·&nbsp; <a href="#platno">Back to top</a></p>

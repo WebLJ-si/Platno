@@ -1,0 +1,82 @@
+name: Desktop installers
+on:
+  workflow_call:
+    inputs:
+      version: { type: string, required: true }
+  workflow_dispatch:
+  pull_request:
+    paths: ['desktop/**', 'src/**', 'static/**', 'Cargo.*', '.github/workflows/desktop.yml', '.github/workflows/release.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: macos-universal, bundles: dmg }
+          - { os: windows-latest, platform: windows-x86_64, bundles: nsis }
+          - { os: ubuntu-24.04, platform: linux-x86_64, bundles: 'deb,appimage' }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash, working-directory: desktop }
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libfuse2t64 libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav ffmpeg
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            desktop -> target
+      - name: Test native build and sidecar lifecycle
+        run: |
+          python prepare.py
+          cargo test --release --locked
+          cargo build --release --locked --features custom-protocol
+          python tests/lifecycle.py "target/release/platno-desktop$([[ "$RUNNER_OS" == Windows ]] && echo .exe || true)"
+      - name: Build installers
+        env:
+          RELEASE_LABEL: ${{ inputs.version }}
+          BUNDLES: ${{ matrix.bundles }}
+        run: |
+          version="${RELEASE_LABEL:-$(python -c 'import tomllib; print(tomllib.load(open("../Cargo.toml","rb"))["package"]["version"])')}"
+          echo "DESKTOP_VERSION=$version" >> "$GITHUB_ENV"
+          args=()
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export PLATNO_DESKTOP_TARGET=universal-apple-darwin
+            args+=(--target "$PLATNO_DESKTOP_TARGET")
+          fi
+          npx --yes --package @tauri-apps/cli@2.13.1 tauri build --ci --bundles "$BUNDLES" "${args[@]}" --config "{\"version\":\"$version\"}" -- --locked
+      - name: Collect only finished installers
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          python - <<'PY'
+          import os, shutil
+          from pathlib import Path
+          platform = os.environ['PLATFORM']
+          bundle = Path('target/universal-apple-darwin/release/bundle' if platform.startswith('macos') else 'target/release/bundle')
+          output = Path('../dist/desktop')
+          output.mkdir(parents=True, exist_ok=True)
+          for pattern in {'Windows':['nsis/*.exe'], 'macOS':['dmg/*.dmg'], 'Linux':['deb/*.deb','appimage/*.AppImage']}[os.environ['RUNNER_OS']]:
+              installer, = bundle.glob(pattern)
+              shutil.copy2(installer, output / f"platno-desktop-{os.environ['DESKTOP_VERSION']}-{platform}{installer.suffix}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-desktop-${{ matrix.platform }}
+          path: dist/desktop/*
+          if-no-files-found: error
