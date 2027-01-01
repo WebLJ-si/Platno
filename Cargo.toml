@@ -29,3 +29,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Smaller and faster programs for the server and the desktop app.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
