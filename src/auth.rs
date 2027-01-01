@@ -55,7 +55,7 @@ fn conn(path: &PathBuf) -> Connection {
 
 pub fn init(path: &PathBuf) {
     let c=conn(path);
-    c.execute_batch("PRAGMA foreign_keys=ON;
+    c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;
       CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY, username TEXT NOT NULL COLLATE NOCASE UNIQUE, email TEXT COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','admin','user')), created_at INTEGER NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS accounts_single_owner ON accounts(role) WHERE role='owner';
       CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, name TEXT NOT NULL COLLATE NOCASE, pin_hash TEXT, created_at INTEGER NOT NULL, UNIQUE(account_id,name));

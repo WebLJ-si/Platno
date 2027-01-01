@@ -9,6 +9,7 @@ are built from the matching section.
 - Added a Rust desktop app for macOS, Windows and Linux that opens the bundled media server in a native webview. Closing the app stops its server and conversion jobs.
 - Added desktop installers to the tag release build. Server downloads and their update path are unchanged.
 - Servers now lock their data directory before opening the library to prevent concurrent server writers.
+- Much faster first start on Windows: creating the database no longer waits for the disk after every table.
 
 ## [0.2.6]
 
