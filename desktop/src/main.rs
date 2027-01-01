@@ -20,6 +20,9 @@ use tauri::{
     Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
+// WKWebView silently drops alert(), so error messages are shown in an in-page dialog instead.
+const ALERT: &str = "window.alert=message=>{const d=document.createElement('dialog');d.innerHTML='<form method=dialog><p></p><button>OK</button></form>';d.querySelector('p').textContent=String(message);d.onclose=()=>d.remove();document.body.append(d);d.showModal()}";
+
 #[derive(Default)]
 struct Session {
     guardian: Mutex<Option<Child>>,
@@ -164,6 +167,7 @@ fn main() {
             WebviewWindowBuilder::new(app,"main",WebviewUrl::App("index.html".into()))
                 .title("Platno").inner_size(1150.,780.).min_inner_size(560.,400.).disable_drag_drop_handler()
                 .initialization_script("document.addEventListener('click',event=>{const a=event.target.closest?.('a[href]');if(event.isTrusted&&a&&/^https?:$/.test(a.protocol)&&a.origin!==location.origin)a.target='_blank'},true)")
+                .initialization_script(if cfg!(target_os="macos") {ALERT} else {""})
                 .on_navigation(move |url| splash_url(url) || server_url(url,nav.port.load(SeqCst)))
                 .on_new_window(move |url,_| {
                     if server_url(&url,popups.port.load(SeqCst)) {if let Some(window)=handle.get_webview_window("main") {let _=window.navigate(url);}}

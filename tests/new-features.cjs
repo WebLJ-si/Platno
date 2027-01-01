@@ -54,3 +54,15 @@ vm.runInContext('const subtitleCueTimes=new WeakMap();playerState={subtitleDelay
 const cue={startTime:1,endTime:3};video.textTracks=[{cues:[cue]}];ctx.applySubtitleDelay();assert.equal(cue.startTime,2.5);assert.equal(cue.endTime,4.5);
 vm.runInContext('playerState.subtitleDelay=-.5',ctx);ctx.applySubtitleDelay();assert.equal(cue.startTime,.5);assert.equal(cue.endTime,2.5,'delay changes must not accumulate');
 console.log('Post-play cancellation, pause behavior, manual mode, and subtitle timing checks passed');
+
+// The library delete confirmation resolves true only for the confirming button, not Cancel or Escape.
+{
+  const vm = require('vm'), assert = require('assert');
+  const src = require('fs').readFileSync('static/index.html', 'utf8').match(/function askConfirm\([^\n]*\}/)[0];
+  for (const [value, expected] of [['yes', true], ['', false]]) {
+    const node = { querySelector: () => ({}), remove() {}, showModal() { this.returnValue = value; this.onclose(); } };
+    const context = vm.createContext({ document: { createElement: () => node, body: { append() {} } } });
+    vm.runInContext(src, context);
+    context.askConfirm('Delete?', 'Delete').then(result => assert.equal(result, expected));
+  }
+}
