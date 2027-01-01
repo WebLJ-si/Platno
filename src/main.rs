@@ -2004,9 +2004,6 @@ async fn main() {
     }
     let dir = app_data_directory();
     std::fs::create_dir_all(&dir).expect("create data directory");
-    let writer = std::fs::File::options().read(true).write(true).create(true).truncate(false)
-        .open(dir.join("server.lock")).expect("open data directory lock");
-    writer.try_lock().expect("cannot lock data directory; stop the other Platno server");
     let app = App {
         db: dir.join("library.sqlite3"),
         client: Client::builder()
@@ -2130,11 +2127,7 @@ async fn main() {
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(8787);
     let host = std::env::var("SMART_MEDIA_HOST").ok().and_then(|h| h.parse::<std::net::IpAddr>().ok()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-    let listener = match tokio::net::TcpListener::bind((host, port)).await {
-        Err(error) if matches!(error.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied) && std::env::var("SMART_MEDIA_DISTRIBUTION").as_deref() == Ok("desktop") =>
-            tokio::net::TcpListener::bind((host, 0)).await,
-        result => result,
-    }.expect("bind configured address");
+    let listener = tokio::net::TcpListener::bind((host, port)).await.expect("bind configured address");
     println!("Smart Media Scanner: http://{}", listener.local_addr().expect("bound address"));
     remote_access::init(app.clone(), routes.clone()).await;
     start_maintenance(app.clone());
@@ -2153,7 +2146,6 @@ async fn main() {
         }
     }
     // An update was installed: everything is closed, so start the new program in this one's place.
-    drop(writer);
     if updater::take_restart() {updater::restart_into_new_program()}
 }
 fn start_maintenance(app:App) {

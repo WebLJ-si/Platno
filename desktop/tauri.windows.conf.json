@@ -1,1 +1,1 @@
-{ "build": { "beforeBuildCommand": "python desktop/prepare.py" }, "bundle": { "windows": { "webviewInstallMode": { "type": "skip" } } } }
+{ "bundle": { "windows": { "webviewInstallMode": { "type": "skip" } } } }

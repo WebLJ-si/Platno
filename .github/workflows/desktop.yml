@@ -22,8 +22,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run: { shell: bash, working-directory: desktop }
-    env:
-      APPIMAGE_EXTRACT_AND_RUN: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,12 +43,11 @@ jobs:
           workspaces: |
             . -> target
             desktop -> target
-      - name: Test native build and sidecar lifecycle
+      - name: Test client and build the independent fixture server
         run: |
-          python prepare.py
+          cargo build --manifest-path ../Cargo.toml --release --locked
           cargo test --release --locked
-          cargo build --release --locked --features custom-protocol
-          python tests/lifecycle.py "target/release/platno-desktop$([[ "$RUNNER_OS" == Windows ]] && echo .exe || true)"
+          cargo clippy --release --locked --all-targets --all-features -- -D warnings
       - name: Play direct and converted fixtures in the native window
         timeout-minutes: 15
         run: |
@@ -58,9 +55,9 @@ jobs:
           binary=target/release/platno-desktop
           if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
           if [[ "$RUNNER_OS" == Linux ]]; then
-            GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- xvfb-run -a python tests/webview.py "$binary" --runs 3
+            GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- xvfb-run -a python tests/webview.py "$binary"
           else
-            python tests/webview.py "$binary" --runs 3
+            python tests/webview.py "$binary"
           fi
       - name: Build installers
         env:
@@ -73,11 +70,10 @@ jobs:
           printf '{"version":"%s"}' "$version" > version.conf.json
           args=()
           if [[ "$RUNNER_OS" == macOS ]]; then
-            export PLATNO_DESKTOP_TARGET=universal-apple-darwin
-            args+=(--target "$PLATNO_DESKTOP_TARGET")
+            args+=(--target universal-apple-darwin)
           fi
           npx --yes --package @tauri-apps/cli@2.13.1 tauri build --ci --bundles "$BUNDLES" "${args[@]}" --config version.conf.json -- --locked
-      - name: Install NSIS silently and smoke-test the installed executable
+      - name: Check NSIS client installation
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -85,14 +81,15 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP 'Installed Platno'
           $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installer exit $($process.ExitCode)" }
-          python tests/lifecycle.py --installed "$dest/platno-desktop.exe"
-      - name: Install Debian package and run both Linux distributions
+          if (!(Test-Path "$dest/platno-desktop.exe") -or (Test-Path "$dest/platno-media-server.exe")) { throw 'Unexpected installer contents' }
+      - name: Check Linux client packages
         if: runner.os == 'Linux'
         run: |
-          python tests/lifecycle.py --installed target/release/bundle/appimage/*.AppImage
+          target/release/bundle/appimage/*.AppImage --appimage-extract >/dev/null
+          test -x squashfs-root/usr/bin/platno-desktop && test ! -e squashfs-root/usr/bin/platno-media-server
           sudo apt-get install -y ./target/release/bundle/deb/*.deb
-          python tests/lifecycle.py --installed /usr/bin/platno-desktop
-      - name: Install app from disk image and smoke-test the copy
+          test -x /usr/bin/platno-desktop && test ! -e /usr/bin/platno-media-server
+      - name: Check app installed from disk image
         if: runner.os == 'macOS'
         run: |
           mount="$RUNNER_TEMP/platno-dmg"
@@ -103,7 +100,7 @@ jobs:
           ditto "$mount/Platno.app" "$apps/Platno.app"
           hdiutil detach "$mount"
           trap - EXIT
-          python tests/lifecycle.py --installed "$apps/Platno.app/Contents/MacOS/platno-desktop"
+          test -x "$apps/Platno.app/Contents/MacOS/platno-desktop" && test ! -e "$apps/Platno.app/Contents/MacOS/platno-media-server"
       - name: Collect only finished installers
         env:
           PLATFORM: ${{ matrix.platform }}

@@ -17,6 +17,10 @@ async function run(media) {
   const control = selector => wait(selector, () => visible(find(selector)));
   const click = async selector => (await control(selector)).click();
   try {
+    if (window.__TAURI_INTERNALS__) {
+      const allowed = await window.__TAURI_INTERNALS__.invoke('plugin:app|version').then(() => true, () => false);
+      if (allowed) throw Error('Remote page has native IPC permissions');
+    }
     if (find('#confirm')) {
       const button = await control('#form button');
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

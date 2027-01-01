@@ -2,17 +2,15 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
+from urllib.request import urlopen
 
 
-STARTUP_STAGES = ('process start', 'splash loaded', 'server listening', 'UI loaded', 'owner form rendered')
-
-
-def run(binary):
+def run(binary, server, mode):
     if b'PLATNO_DESKTOP_SELF_TEST' not in binary.read_bytes():
         raise ValueError('Build with --features custom-protocol,self-test first')
     with tempfile.TemporaryDirectory(prefix='platno-window-', ignore_cleanup_errors=True) as name:  # WebView2 releases its files late
@@ -26,48 +24,53 @@ def run(binary):
                             'testsrc2=size=320x180:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=330',
                             '-t', '12', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48',
                             '-pix_fmt', 'yuv420p', '-c:a', audio, str(media / file)], check=True, timeout=40)
-        env = {key: value for key, value in os.environ.items() if not key.startswith(('SMART_MEDIA_', 'WEBVIEW2_'))}
+        env = {key: value for key, value in os.environ.items() if not key.startswith(('SMART_MEDIA_', 'WEBVIEW2_'))
+               and key not in ('TMDB_TOKEN', 'OPENSUBTITLES_API_KEY')}
         for key in ['HOME', 'TMPDIR', 'TMP', 'TEMP', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME']:
             env[key] = str(root)
-        env.update(PLATNO_DESKTOP_SELF_TEST='1', SMART_MEDIA_FFMPEG=shutil.which('ffmpeg'),
-                   SMART_MEDIA_FFPROBE=shutil.which('ffprobe'))
-        milestones = {}
-        messages = []
-        start = time.perf_counter()
-        with subprocess.Popen([binary], cwd=root, env=env, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, errors='replace') as proc:
-            def read():
-                for line in proc.stdout:
-                    marker = line.rstrip()
-                    stage = 'owner form rendered' if marker == 'PLATNO_E2E READY' else marker.removeprefix('PLATNO_STARTUP ')
-                    if stage in STARTUP_STAGES and stage not in milestones:
-                        elapsed = (time.perf_counter() - start) * 1000
-                        previous = next(reversed(milestones.values()), 0)
-                        milestones[stage] = elapsed
-                        print(f'Launch +{elapsed:.1f} ms (+{elapsed - previous:.1f} ms): {stage}', flush=True)
-                    if line.startswith('PLATNO_E2E '):
-                        messages.append(line.rstrip())
-                    print(line.rstrip(), flush=True)
-            reader = threading.Thread(target=read, daemon=True)
-            reader.start()
+        server_env = dict(env, SMART_MEDIA_HOST='127.0.0.1', SMART_MEDIA_PORT='0', SMART_MEDIA_DATA=str(root / 'server'),
+                          SMART_MEDIA_TRANSCODE_DIR=str(root / 'conversion'), SMART_MEDIA_WIKIDATA='off',
+                          SMART_MEDIA_TELEMETRY='off', SMART_MEDIA_UPDATE_CHECK='off',
+                          SMART_MEDIA_FFMPEG=shutil.which('ffmpeg'), SMART_MEDIA_FFPROBE=shutil.which('ffprobe'))
+        log = root / 'server.log'
+        with log.open('wb') as output, subprocess.Popen([server], cwd=root, env=server_env, stdout=output, stderr=output) as proc:
             try:
-                proc.wait(timeout=150)
+                deadline = time.monotonic() + 30
+                while not (match := re.search(r'Smart Media Scanner: (http://127\.0\.0\.1:\d+)', log.read_text(errors='replace'))):
+                    if proc.poll() is not None or time.monotonic() > deadline:
+                        raise RuntimeError(log.read_text(errors='replace'))
+                    time.sleep(.05)
+                base = match[1] + '/'
+                config = root / 'server-url'
+                if mode != 'first':
+                    config.write_text(base if mode == 'saved' else 'http://127.0.0.1:0/')
+                with urlopen(base + 'api/auth/setup-status', timeout=8) as response:
+                    assert response.status == 200
+                result = subprocess.run([binary], cwd=root, env=dict(env, PLATNO_DESKTOP_SELF_TEST=base),
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', timeout=150)
+                print(result.stdout, flush=True)
+                result.check_returncode()
+                assert ('PLATNO_E2E SETUP' in result.stdout) == (mode != 'saved'), mode
+                if mode == 'offline':
+                    assert 'PLATNO_E2E SETUP Could not reach' in result.stdout
+                assert all('PLATNO_E2E ' + stage in result.stdout for stage in ('READY', 'direct', 'subtitle', 'transcode', 'PASS'))
+                assert config.read_text() == base
+                with urlopen(base + 'api/auth/setup-status', timeout=5) as response:
+                    assert response.status == 200, 'The independent server must survive client exit'
             finally:
-                if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
                     proc.kill()
-                    proc.wait()
-                reader.join(timeout=5)
-            if (proc.returncode or tuple(milestones) != STARTUP_STAGES
-                    or messages.count('PLATNO_E2E READY') != 1 or 'PLATNO_E2E PASS' not in messages
-                    or not all(any(m.startswith(f'PLATNO_E2E {mode} ') for m in messages) for mode in ('direct', 'subtitle', 'transcode'))):
-                raise RuntimeError(f'Window test failed (exit {proc.returncode}): {messages}; startup: {milestones}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
-    parser.add_argument('--runs', type=int, default=1)
+    parser.add_argument('--server', type=Path, default=Path(__file__).resolve().parents[2] / 'target/release' /
+                        ('smart-media-scanner.exe' if os.name == 'nt' else 'smart-media-scanner'))
     args = parser.parse_args()
-    for index in range(args.runs):
-        print(f'Window launch {index + 1}/{args.runs}', flush=True)
-        run(args.binary.resolve())
+    for mode in ('first', 'saved', 'offline'):
+        print(f'Window launch: {mode}', flush=True)
+        run(args.binary.resolve(), args.server.resolve(), mode)

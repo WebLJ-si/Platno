@@ -1,3 +1,6 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Platno</title>
-<style>:root{color-scheme:dark;font:17px system-ui;background:#171916;color:#eee}body{display:grid;min-height:90vh;place-items:center}main{max-width:38rem;padding:2rem}h1{color:#c8ee72}p{white-space:pre-line;overflow-wrap:anywhere;line-height:1.55}button{padding:.6em 1em;font:inherit}</style>
-<main><h1>Platno</h1><p role="status" id="status">Starting your local media server…</p><button id="continue" hidden>Continue without conversion</button></main>
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Platno</title>
+<style>:root{color-scheme:dark;font:17px system-ui;background:#171916;color:#eee}body{display:grid;min-height:90vh;place-items:center}main{max-width:34rem;padding:2rem}h1{color:#c8ee72}input,button{padding:.6em;font:inherit}label{display:block;margin-bottom:.5em}p{overflow-wrap:anywhere}</style>
+<main><h1>Platno</h1><form hidden><label for="address">Server address</label>
+<input id="address" placeholder="media.local:8787" required autocapitalize="none" spellcheck="false"> <button>Connect</button></form>
+<p id="status" role="status">Connecting…</p></main><script src="setup.js"></script></html>
