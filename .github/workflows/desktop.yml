@@ -18,7 +18,7 @@ jobs:
         include:
           - { os: macos-15, platform: macos-universal, bundles: dmg }
           - { os: windows-latest, platform: windows-x86_64, bundles: nsis }
-          - { os: ubuntu-24.04, platform: linux-x86_64, bundles: 'deb,appimage' }
+          - { os: ubuntu-22.04, platform: linux-x86_64, bundles: 'deb,appimage' }
     runs-on: ${{ matrix.os }}
     defaults:
       run: { shell: bash, working-directory: desktop }
@@ -33,7 +33,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libfuse2t64 libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav ffmpeg
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev libfuse2 libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav ffmpeg
       - if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
@@ -53,13 +53,15 @@ jobs:
           BUNDLES: ${{ matrix.bundles }}
         run: |
           version="${RELEASE_LABEL:-$(python -c 'import tomllib; print(tomllib.load(open("../Cargo.toml","rb"))["package"]["version"])')}"
+          version="${version%$'\r'}"
           echo "DESKTOP_VERSION=$version" >> "$GITHUB_ENV"
+          printf '{"version":"%s"}' "$version" > version.conf.json
           args=()
           if [[ "$RUNNER_OS" == macOS ]]; then
             export PLATNO_DESKTOP_TARGET=universal-apple-darwin
             args+=(--target "$PLATNO_DESKTOP_TARGET")
           fi
-          npx --yes --package @tauri-apps/cli@2.13.1 tauri build --ci --bundles "$BUNDLES" "${args[@]}" --config "{\"version\":\"$version\"}" -- --locked
+          npx --yes --package @tauri-apps/cli@2.13.1 tauri build --ci --bundles "$BUNDLES" "${args[@]}" --config version.conf.json -- --locked
       - name: Collect only finished installers
         env:
           PLATFORM: ${{ matrix.platform }}

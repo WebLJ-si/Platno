@@ -12,6 +12,6 @@
     "shortDescription": "Platno media library and player",
     "publisher": "WebLJ",
     "macOS": { "minimumSystemVersion": "12.3", "signingIdentity": "-" },
-    "linux": { "appimage": { "bundleMediaFramework": true } }
+    "linux": { "appimage": { "bundleMediaFramework": true }, "deb": { "depends": ["gstreamer1.0-plugins-good", "gstreamer1.0-plugins-bad", "gstreamer1.0-libav"] } }
   }
 }

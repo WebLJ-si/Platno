@@ -2131,7 +2131,7 @@ async fn main() {
         .unwrap_or(8787);
     let host = std::env::var("SMART_MEDIA_HOST").ok().and_then(|h| h.parse::<std::net::IpAddr>().ok()).unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let listener = match tokio::net::TcpListener::bind((host, port)).await {
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && std::env::var("SMART_MEDIA_DISTRIBUTION").as_deref() == Ok("desktop") =>
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied) && std::env::var("SMART_MEDIA_DISTRIBUTION").as_deref() == Ok("desktop") =>
             tokio::net::TcpListener::bind((host, 0)).await,
         result => result,
     }.expect("bind configured address");

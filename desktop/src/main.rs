@@ -57,6 +57,21 @@ fn server_url(url: &Url, port: u16) -> bool {
         && url.password().is_none()
 }
 
+fn local_url(url: &Url, port: u16) -> bool {
+    server_url(url, port)
+        || (url.scheme() == "blob" && Url::parse(url.path()).is_ok_and(|inner| server_url(&inner, port)))
+}
+
+// WKWebView and WebKitGTK fail a download silently when the file already exists.
+fn free_path(path: &Path) -> std::path::PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    std::iter::once(path.to_path_buf())
+        .chain((1..1000).map(|n| path.with_file_name(format!("{stem} ({n}){ext}"))))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 fn splash_url(url: &Url) -> bool {
     let origin = if cfg!(windows) {
         "http://tauri.localhost"
@@ -168,13 +183,13 @@ fn main() {
                 .title("Platno").inner_size(1150.,780.).min_inner_size(560.,400.).disable_drag_drop_handler()
                 .initialization_script("document.addEventListener('click',event=>{const a=event.target.closest?.('a[href]');if(event.isTrusted&&a&&/^https?:$/.test(a.protocol)&&a.origin!==location.origin)a.target='_blank'},true)")
                 .initialization_script(if cfg!(target_os="macos") {ALERT} else {""})
-                .on_navigation(move |url| splash_url(url) || server_url(url,nav.port.load(SeqCst)))
+                .on_navigation(move |url| splash_url(url) || local_url(url,nav.port.load(SeqCst)))
                 .on_new_window(move |url,_| {
                     if server_url(&url,popups.port.load(SeqCst)) {if let Some(window)=handle.get_webview_window("main") {let _=window.navigate(url);}}
                     else if matches!(url.scheme(),"http"|"https") && url.username().is_empty() && url.password().is_none() && url.host_str().is_some() {let _=open::that_detached(url.as_str());}
                     NewWindowResponse::Deny
                 })
-                .on_download(move |_,event| match event { DownloadEvent::Requested{url,..} => {let port=downloads.port.load(SeqCst); server_url(&url,port) || (url.scheme()=="blob" && Url::parse(url.path()).is_ok_and(|inner|server_url(&inner,port)))}, _=>true })
+                .on_download(move |_,event| match event { DownloadEvent::Requested{url,destination} => {*destination=free_path(destination); local_url(&url,downloads.port.load(SeqCst))}, _=>true })
                 .on_page_load(move |window,load| {
                     if load.event()!=PageLoadEvent::Finished || !splash_url(load.url()) {return;}
                     if let Some(error)=session.error.lock().unwrap().as_deref() {message(&window,error,None);return;}
@@ -199,6 +214,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_downloads_are_not_overwritten() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(free_path(&here.join("Cargo.toml")), here.join("Cargo (1).toml"));
+        assert_eq!(free_path(&here.join("new.txt")), here.join("new.txt"));
+        assert!(local_url(&Url::parse("blob:http://127.0.0.1:42/a").unwrap(), 42));
+        assert!(!local_url(&Url::parse("blob:http://example.com/a").unwrap(), 42));
+    }
+
     #[test]
     fn local_navigation_is_exact() {
         for value in [

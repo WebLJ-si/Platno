@@ -11,6 +11,11 @@ use std::{
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut command = Command::new(program);
+    // Inside an AppImage, host programs must not load the bundled libraries.
+    if let (Some(appdir), Some(libs)) = (env::var_os("APPDIR"), env::var_os("LD_LIBRARY_PATH")) {
+        let host = env::split_paths(&libs).filter(|dir| !dir.starts_with(&appdir));
+        command.env("LD_LIBRARY_PATH", env::join_paths(host).unwrap_or_default());
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
     command
@@ -69,7 +74,7 @@ pub fn start(data: &Path) -> io::Result<(Child, Vec<&'static str>)> {
             "SMART_MEDIA_PORT",
             fs::read_to_string(data.join("desktop.port"))
                 .ok()
-                .and_then(|value| value.parse::<u16>().ok())
+                .and_then(|value| value.trim().parse::<u16>().ok())
                 .unwrap_or(0)
                 .to_string(),
         )

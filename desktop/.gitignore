@@ -2,3 +2,4 @@
 /binaries/
 /gen/
 __pycache__/
+version.conf.json
