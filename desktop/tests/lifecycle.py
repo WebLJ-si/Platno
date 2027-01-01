@@ -29,7 +29,7 @@ def parent(binary, folder):
         (folder / "guardian.pid").write_text(str(guardian.pid))
         sys.stdin.buffer.read(1)
         guardian.stdin.close()
-        guardian.wait(timeout=10)
+        guardian.wait(timeout=30)
 
 
 def gone(pid):
@@ -51,9 +51,13 @@ def gone(pid):
     return False
 
 
-def check(binary, abrupt):
+def check(binary, abrupt, installed=False):
+    appimage = binary.suffix == ".AppImage"
     server = binary.with_name("platno-media-server" + binary.suffix)
-    assert server.is_file(), server
+    if not appimage:
+        assert server.is_file(), server
+        if installed and b"PLATNO_DESKTOP_SELF_TEST" in binary.read_bytes():
+            raise AssertionError(f"Self-test feature present in {binary}")
     with tempfile.TemporaryDirectory() as temp, socket.socket() as occupied:
         folder = Path(temp)
         occupied.bind(("127.0.0.1", 0))
@@ -62,7 +66,7 @@ def check(binary, abrupt):
                    SMART_MEDIA_PORT=str(occupied.getsockname()[1]), SMART_MEDIA_DISTRIBUTION="desktop",
                    SMART_MEDIA_UPDATE_CHECK="off")
         ffmpeg = shutil.which("ffmpeg")
-        if ffmpeg and os.name == "posix":
+        if not installed and ffmpeg and os.name == "posix":
             binary = Path(shutil.copy2(binary, folder / binary.name))
             wrapper = folder / server.name
             wrapper.write_text("#!/bin/sh\n" + shlex.quote(ffmpeg) +
@@ -76,7 +80,7 @@ def check(binary, abrupt):
                 path = folder / "stdout"
                 return path.exists() and re.search(r"Smart Media Scanner: http://127\.0\.0\.1:(\d+)", path.read_text(errors="replace"))
             try:
-                port = int(wait_for(announced, "sidecar readiness")[1])
+                port = int(wait_for(announced, "sidecar readiness", seconds=60 if installed else 15)[1])
             except AssertionError:
                 if (folder / "stdout").exists():
                     print((folder / "stdout").read_text(errors="replace"), file=sys.stderr)
@@ -87,18 +91,20 @@ def check(binary, abrupt):
                 assert json.load(response) == {"configured": False}
             with urlopen(base, timeout=5) as response:
                 assert b"Platno" in response.read()
-            duplicate = subprocess.run([server], env=env, cwd=folder, capture_output=True, timeout=10)
-            assert duplicate.returncode and b"cannot lock data directory" in duplicate.stderr
+            if not appimage:
+                duplicate = subprocess.run([server], env=env, cwd=folder, capture_output=True, timeout=10)
+                assert duplicate.returncode and b"cannot lock data directory" in duplicate.stderr
             pids = [int(path.read_text()) for path in folder.glob("*.pid")]
             assert all(not gone(pid) for pid in pids)
             if abrupt:
                 owner.kill()
             owner.stdin.close()
-            owner.wait(timeout=10)
+            owner_status = owner.wait(timeout=35)
+            assert abrupt or owner_status == 0, f'test parent exited with {owner_status}'
             wait_for(lambda: all(gone(pid) for pid in pids), "process tree to exit")
             with socket.socket() as probe:
                 assert probe.connect_ex(("127.0.0.1", port)) != 0
-            print(f"{'Killed parent' if abrupt else 'Graceful close'}: UI and API served, port fallback and database lock worked; listener and {len(pids)} tracked processes gone.")
+            print(f"{'Killed parent' if abrupt else 'Graceful close'} ({binary.name}): UI and API served on fallback port; listener and {len(pids)} tracked processes gone.")
         finally:
             if owner.poll() is None:
                 owner.kill()
@@ -108,6 +114,8 @@ def check(binary, abrupt):
 if __name__ == "__main__":
     if sys.argv[1] == "--parent":
         parent(sys.argv[2], Path(sys.argv[3]))
+    elif sys.argv[1] == "--installed":
+        check(Path(sys.argv[2]).resolve(), False, installed=True)
     else:
         for abrupt in (False, True):
             check(Path(sys.argv[1]).resolve(), abrupt)

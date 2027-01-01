@@ -60,6 +60,20 @@ async function run(media) {
       if (playerState.mode !== mode || !playerState.path.endsWith(file)) throw Error(`Unexpected player: ${playerState.mode} for ${file}`);
       report(`${mode} ${before.toFixed(2)} -> ${video.currentTime.toFixed(2)} s`);
       await sleep(200); // title changes made back to back reach the app only once
+      if (mode === 'direct') {
+        await click('#player-settings-toggle');
+        await click('button[data-menu="subtitles"]');
+        const select = await control('#player-subtitle');
+        const option = await wait('external SRT in subtitle menu', () => Array.from(select.options).find(
+          item => item.value.startsWith('file:') && item.text === 'Direct.Fixture.2019.en.srt'));
+        select.value = option.value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait('external cue showing during playback', () => !video.paused && Array.from(video.textTracks).some(
+          track => track.mode === 'showing' && Array.from(track.activeCues || []).some(cue => cue.text === 'Platno external cue')));
+        report(`subtitle showing at ${video.currentTime.toFixed(2)} s`);
+        await sleep(200);
+        await click('#player-settings-toggle');
+      }
       await click('[aria-label="Back to library"]');
     }
     report('PASS');

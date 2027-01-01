@@ -89,7 +89,8 @@ fn probe(port: u16) -> io::Result<bool> {
         TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    write!(stream, "GET /api/auth/setup-status HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")?;
+    let request = format!("GET /api/auth/setup-status HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes())?;
     let mut response = String::new();
     stream.take(16384).read_to_string(&mut response)?;
     Ok(response
@@ -135,6 +136,8 @@ fn run_server(
     let port = address
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|_| "The server exited or did not report a listening port within 45 seconds.")?;
+    #[cfg(feature = "self-test")]
+    println!("PLATNO_STARTUP server listening");
     while !probe(port).unwrap_or(false) {
         if !state.alive() || Instant::now() >= deadline {
             return Err("The server did not become ready.".into());
@@ -170,6 +173,8 @@ fn main() {
         }
         return;
     }
+    #[cfg(feature = "self-test")]
+    println!("PLATNO_STARTUP process start");
     let session = Arc::new(Session::default());
     let shutdown = session.clone();
     let context = tauri::generate_context!();
@@ -204,12 +209,15 @@ fn main() {
                     #[cfg(feature = "self-test")]
                     if let Some(test) = &test {
                         if load.event() == PageLoadEvent::Finished && server_url(load.url(),session.port.load(SeqCst)) && load.url().path() == "/" {
+                            println!("PLATNO_STARTUP UI loaded");
                             test.drive(&window);
                         }
                     }
                     if load.event()!=PageLoadEvent::Finished || !splash_url(load.url()) {return;}
                     if let Some(error)=session.error.lock().unwrap().as_deref() {message(&window,error,None);return;}
                     if session.started.swap(true,SeqCst) {return;}
+                    #[cfg(feature = "self-test")]
+                    println!("PLATNO_STARTUP splash loaded");
                     let state=session.clone(); let data=data.clone(); let splash=load.url().clone();
                     thread::spawn(move || {
                         if let Err(error)=run_server(&window,&state,&data) {

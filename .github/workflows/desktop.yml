@@ -77,6 +77,33 @@ jobs:
             args+=(--target "$PLATNO_DESKTOP_TARGET")
           fi
           npx --yes --package @tauri-apps/cli@2.13.1 tauri build --ci --bundles "$BUNDLES" "${args[@]}" --config version.conf.json -- --locked
+      - name: Install NSIS silently and smoke-test the installed executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-Item target/release/bundle/nsis/*.exe
+          $dest = Join-Path $env:RUNNER_TEMP 'Installed Platno'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$dest" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exit $($process.ExitCode)" }
+          python tests/lifecycle.py --installed "$dest/platno-desktop.exe"
+      - name: Install Debian package and run both Linux distributions
+        if: runner.os == 'Linux'
+        run: |
+          python tests/lifecycle.py --installed target/release/bundle/appimage/*.AppImage
+          sudo apt-get install -y ./target/release/bundle/deb/*.deb
+          python tests/lifecycle.py --installed /usr/bin/platno-desktop
+      - name: Install app from disk image and smoke-test the copy
+        if: runner.os == 'macOS'
+        run: |
+          mount="$RUNNER_TEMP/platno-dmg"
+          apps="$RUNNER_TEMP/Applications"
+          mkdir -p "$mount" "$apps"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          ditto "$mount/Platno.app" "$apps/Platno.app"
+          hdiutil detach "$mount"
+          trap - EXIT
+          python tests/lifecycle.py --installed "$apps/Platno.app/Contents/MacOS/platno-desktop"
       - name: Collect only finished installers
         env:
           PLATFORM: ${{ matrix.platform }}
