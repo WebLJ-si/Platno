@@ -55,6 +55,16 @@ async function run(media) {
       const play = row.querySelector('button[onclick^="playFile("]');
       if (!visible(play)) throw Error(`No play button for ${file}`);
       play.click();
+      if (window.__PLATNO_NATIVE_PLAYER__) {
+        await wait(`decoded ${file}`, () => playerState?.native && playerState.path.endsWith(file) && playerState.hasPlayed && currentPosition() > 0);
+        const start = currentPosition();
+        await wait(`advancing ${file}`, () => currentPosition() > start + 0.75);
+        report(`native ${mode} ${start.toFixed(2)} -> ${currentPosition().toFixed(2)} s`);
+        await sleep(200);
+        // shortcut: subtitle rendering inside mpv is not observable from the page, so it is not checked here.
+        await click('[aria-label="Back to library"]');
+        continue;
+      }
       const video = await wait(`decoded ${file}`, () => {
         const node = find('#player-video');
         return visible(node) && node.videoWidth && !node.paused && node.readyState >= 2 && node;

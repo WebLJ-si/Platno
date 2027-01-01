@@ -2,18 +2,37 @@
 
 #[cfg(feature = "self-test")]
 mod self_test;
+mod mpv;
+mod platform;
+mod player;
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 use tauri::{
+    ipc::CapabilityBuilder,
     menu::{Menu, SubmenuBuilder},
     webview::{DownloadEvent, NewWindowResponse},
     Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
+
+const PLAYER_PERMISSIONS: &[&str] = &[
+    "allow-player-open",
+    "allow-player-close",
+    "allow-player-set-paused",
+    "allow-player-seek",
+    "allow-player-set-volume",
+    "allow-player-set-speed",
+    "allow-player-set-audio",
+    "allow-player-set-subtitle",
+    "allow-player-toggle-fullscreen",
+];
 
 const ALERT: &str = "window.alert=message=>{const d=document.createElement('dialog');d.innerHTML='<form method=dialog><p></p><button>OK</button></form>';d.querySelector('p').textContent=String(message);d.onclose=()=>d.remove();document.body.append(d);d.showModal()}";
 const SPLASH: &str = if cfg!(windows) {
@@ -25,9 +44,10 @@ const SPLASH: &str = if cfg!(windows) {
 struct Client {
     config: PathBuf,
     origin: Mutex<Option<Url>>,
+    capability_seq: AtomicU64,
 }
 
-fn web_url(url: &Url) -> bool {
+pub(crate) fn web_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
         && url.has_host()
         && url.username().is_empty()
@@ -113,6 +133,59 @@ async fn verify(server: &Url) -> Result<(), String> {
     ))
 }
 
+fn grant_player_capability(
+    window: &WebviewWindow,
+    client: &Client,
+    server: &Url,
+) -> Result<(), String> {
+    if !player::is_available() {
+        return Ok(());
+    }
+    let pattern = player::origin_capability_pattern(server)?;
+    let seq = client.capability_seq.fetch_add(1, Ordering::Relaxed);
+    let mut cap = CapabilityBuilder::new(format!("platno-player-{seq}"))
+        .local(false)
+        .remote(pattern)
+        .window(window.label());
+    for permission in PLAYER_PERMISSIONS {
+        cap = cap.permission(*permission);
+    }
+    window
+        .app_handle()
+        .add_capability(cap)
+        .map_err(|e| format!("Cannot grant player capability: {e}"))
+}
+
+fn require_verified_origin(window: &WebviewWindow, client: &Client) -> Result<Url, String> {
+    let origin = client
+        .origin
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "No verified server is connected.".to_string())?;
+    let current = window
+        .url()
+        .map_err(|_| "Cannot verify window origin.".to_string())?;
+    if !web_url(&current) || current.origin() != origin.origin() {
+        return Err("Player commands are only permitted for the verified server origin.".into());
+    }
+    Ok(origin)
+}
+
+fn session_cookie(window: &WebviewWindow, origin: &Url) -> Result<Option<String>, String> {
+    let cookies = window
+        .cookies_for_url(origin.clone())
+        .map_err(|e| format!("Could not read session cookie: {e}"))?;
+    for cookie in cookies {
+        if cookie.name() == "smart_media_session" {
+            if let Some(header) = player::validate_session_cookie(cookie.value()) {
+                return Ok(Some(header));
+            }
+        }
+    }
+    Ok(None)
+}
+
 #[tauri::command]
 async fn connect(
     window: WebviewWindow,
@@ -138,11 +211,146 @@ async fn connect(
             .and_then(|_| fs::write(&state.config, server.as_str()))
             .map_err(|error| format!("Cannot save the server address: {error}"))?;
     }
+    grant_player_capability(&window, &state, &server)?;
     *state.origin.lock().unwrap() = Some(server.clone());
     window.navigate(server).map(|()| true).map_err(|error| {
         *state.origin.lock().unwrap() = None;
         format!("Cannot open the web UI: {error}")
     })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn player_open(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+    native: State<'_, player::NativePlayer>,
+    path: String,
+    start: Option<f64>,
+    volume: Option<f64>,
+    muted: Option<bool>,
+    speed: Option<f64>,
+    audio: Option<u32>,
+    subtitle: Option<String>,
+    secondary_subtitle: Option<String>,
+) -> Result<(), String> {
+    let origin = require_verified_origin(&window, &client)?;
+    let cookie_header = session_cookie(&window, &origin)?;
+    native
+        .open(
+            &window,
+            player::OpenParams {
+                origin,
+                path,
+                cookie_header,
+                start,
+                volume,
+                muted,
+                speed,
+                audio,
+                subtitle,
+                secondary_subtitle,
+            },
+        )
+        .await
+}
+
+#[tauri::command]
+fn player_close(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+    native: State<'_, player::NativePlayer>,
+) -> Result<(), String> {
+    require_verified_origin(&window, &client)?;
+    native.close();
+    Ok(())
+}
+
+#[tauri::command]
+fn player_set_paused(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+    native: State<'_, player::NativePlayer>,
+    paused: bool,
+) -> Result<(), String> {
+    require_verified_origin(&window, &client)?;
+    native.set_paused(paused)
+}
+
+#[tauri::command]
+fn player_seek(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+    native: State<'_, player::NativePlayer>,
+    position: f64,
+) -> Result<(), String> {
+    require_verified_origin(&window, &client)?;
+    native.seek(position)
+}
+
+#[tauri::command]
+fn player_set_volume(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+    native: State<'_, player::NativePlayer>,
+    volume: f64,
+    muted: bool,
+) -> Result<(), String> {
+    require_verified_origin(&window, &client)?;
+    native.set_volume(volume, muted)
+}
+
+#[tauri::command]
+fn player_set_speed(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+    native: State<'_, player::NativePlayer>,
+    speed: f64,
+) -> Result<(), String> {
+    require_verified_origin(&window, &client)?;
+    native.set_speed(speed)
+}
+
+#[tauri::command]
+fn player_set_audio(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+    native: State<'_, player::NativePlayer>,
+    track: Option<u32>,
+) -> Result<(), String> {
+    require_verified_origin(&window, &client)?;
+    native.set_audio(track)
+}
+
+#[tauri::command]
+fn player_set_subtitle(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+    native: State<'_, player::NativePlayer>,
+    path: String,
+    subtitle: Option<String>,
+    secondary_subtitle: Option<String>,
+) -> Result<(), String> {
+    let origin = require_verified_origin(&window, &client)?;
+    native.set_subtitle(
+        &origin,
+        &path,
+        subtitle.as_deref(),
+        secondary_subtitle.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn player_toggle_fullscreen(
+    window: WebviewWindow,
+    client: State<'_, Client>,
+) -> Result<bool, String> {
+    require_verified_origin(&window, &client)?;
+    let next = !window.is_fullscreen().unwrap_or(false);
+    window
+        .set_fullscreen(next)
+        .map_err(|e| format!("Could not change fullscreen state: {e}"))?;
+    Ok(next)
 }
 
 fn free_path(path: &Path) -> PathBuf {
@@ -174,17 +382,34 @@ fn main() {
         .on_menu_event(|app,event| {
             if event.id() == "change" {
                 if let Some(window) = app.get_webview_window("main") {
+                    app.state::<player::NativePlayer>().close();
                     *app.state::<Client>().origin.lock().unwrap() = None;
                     let _ = window.navigate(Url::parse(SPLASH).unwrap().join("index.html#change").unwrap());
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![connect])
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            player_open,
+            player_close,
+            player_set_paused,
+            player_seek,
+            player_set_volume,
+            player_set_speed,
+            player_set_audio,
+            player_set_subtitle,
+            player_toggle_fullscreen
+        ])
         .setup(move |app| {
             let config = app.path().app_config_dir()?;
             #[cfg(feature = "self-test")]
             let config = test.as_ref().map(|test| test.root.clone()).unwrap_or(config);
-            app.manage(Client {config: config.join("server-url"), origin: Mutex::default()});
+            app.manage(Client {
+                config: config.join("server-url"),
+                origin: Mutex::default(),
+                capability_seq: AtomicU64::new(0),
+            });
+            app.manage(player::NativePlayer::default());
             let nav = app.handle().clone();
             let popup = nav.clone();
             let downloads = nav.clone();
@@ -194,6 +419,7 @@ fn main() {
             builder.title("Platno").inner_size(1150.,780.).min_inner_size(560.,400.).disable_drag_drop_handler()
                 .initialization_script("document.addEventListener('click',event=>{const a=event.target.closest?.('a[href]');if(event.isTrusted&&a&&/^https?:$/.test(a.protocol)&&a.origin!==location.origin)a.target='_blank'},true)")
                 .initialization_script(if cfg!(target_os="macos") {ALERT} else {""})
+                .initialization_script(if player::is_available() {"window.__PLATNO_NATIVE_PLAYER__=true;"} else {""})
                 .on_navigation(move |url| {
                     let client = nav.state::<Client>();
                     let origin = client.origin.lock().unwrap();
@@ -209,7 +435,12 @@ fn main() {
                 .build()?;
             Ok(())
         })
-        .on_window_event(|window,event| { if matches!(event,tauri::WindowEvent::Destroyed) {window.app_handle().exit(0);} })
+        .on_window_event(|window,event| {
+            if matches!(event,tauri::WindowEvent::Destroyed) {
+                window.app_handle().state::<player::NativePlayer>().shutdown();
+                window.app_handle().exit(0);
+            }
+        })
         .run(context).expect("initialize Platno desktop");
 }
 

@@ -456,3 +456,10 @@ select:not([multiple]):not([size]) > button:focus{outline:none}
  .settings-nav-title{flex:none;padding:8px 14px;border:1px solid #ffffff1f;border-radius:999px;font-size:11px;white-space:nowrap}
  .settings-group,.settings-panel{scroll-margin-top:64px}
 }
+/* Native desktop player: keep the webview transparent over the underlying libmpv view. */
+.player-surface{position:absolute;inset:0;z-index:0}
+html.native-player-open,html.native-player-open body{background:transparent!important}
+html.native-player-open>body>aside,html.native-player-open>body>main{visibility:hidden!important}
+html.native-player-open dialog.player-dialog{inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;border-radius:0;background:transparent!important;box-shadow:none!important}
+html.native-player-open dialog.player-dialog::backdrop{background:transparent!important;backdrop-filter:none!important}
+html.native-player-open .player-shell{width:100vw;height:100dvh;max-height:none;background:transparent!important}

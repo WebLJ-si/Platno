@@ -48,6 +48,9 @@ jobs:
           cargo build --manifest-path ../Cargo.toml --release --locked
           cargo test --release --locked
           cargo clippy --release --locked --all-targets --all-features -- -D warnings
+      - name: Install libmpv for the native player test
+        if: runner.os == 'macOS'
+        run: brew install mpv
       - name: Play direct and converted fixtures in the native window
         timeout-minutes: 15
         run: |
@@ -57,7 +60,9 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 dbus-run-session -- xvfb-run -a python tests/webview.py "$binary"
           else
-            python tests/webview.py "$binary"
+            python tests/webview.py "$binary" 2>&1 | tee webview.log
+            # A libmpv that fails to load falls back to the web player; that must not pass on macOS.
+            if [[ "$RUNNER_OS" == macOS ]]; then grep -q 'PLATNO_E2E native' webview.log; fi
           fi
       - name: Build installers
         env:
